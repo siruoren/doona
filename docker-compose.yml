@@ -1,0 +1,28 @@
+# 统一运行配置：直接拉取已发布的多平台镜像（amd64 / arm64 / armv7 / armv6），
+# 本地不做任何构建。镜像由 .github/workflows/docker.yml 按 gitflow 流程发布：
+# dev 分支 -> :dev，main 分支 -> :latest，版本标签 v* -> 对应版本号。
+#
+# 使用：
+#   docker compose up -d
+#   浏览器打开 http://<设备 IP>:8080 ，doona 会自动探测后端并连接。
+#
+# 引擎（honk/dae）需开启原生 API（honk: experimental.native_api，默认端口 9527）。
+# 若设备不支持 host-gateway（部分 OpenWrt 的 docker 版本较旧），把
+# DOONA_BACKEND_URL 写成引擎所在机器的 LAN IP，例如 http://192.168.1.1:9527。
+services:
+  doona:
+    image: ghcr.io/zakkaus/doona:latest
+    container_name: doona
+    restart: unless-stopped
+    ports:
+      - "${DOONA_PORT:-8080}:80"
+    environment:
+      DOONA_BACKEND_URL: ${DOONA_BACKEND_URL:-http://host.docker.internal:9527}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1/index.html"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

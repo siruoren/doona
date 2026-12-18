@@ -1,0 +1,16 @@
+.git
+.github
+node_modules
+apps
+e2e
+dist
+release
+coverage
+test-results
+blob-report
+all-blob-reports
+playwright-report
+changes
+shots
+*.log
+*.tsbuildinfo
