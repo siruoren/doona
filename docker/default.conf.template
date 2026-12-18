@@ -54,6 +54,10 @@ server {
 		proxy_pass http://127.0.0.1:9527/api/v1/runtime/settings;
 		proxy_pass_request_body off;
 		proxy_set_header Content-Length "";
+		# 与 /api 相同：Host 与 Origin 改写为 listener 自身 authority，
+		# 否则 dae 的 allowed_hosts / CSRF 校验会拒绝子请求（403）。
+		proxy_set_header Host 127.0.0.1:9527;
+		proxy_set_header Origin http://127.0.0.1:9527;
 		proxy_set_header Connection "";
 	}
 
