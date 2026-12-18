@@ -1,0 +1,15 @@
+# 原生 API：仅容器内回环监听，经 nginx /api 反代访问 doona，不对外暴露 9527。
+# 匿名 loopback 模式：doona 登录页的 token 填任意占位值即可。
+# 要在 doona 界面里编辑配置（备份/表单/节点），需设置非空 secret 并开启 config_write：
+#   api {
+#       enabled: true
+#       listen: '127.0.0.1:9527'
+#       secret: 'replace-with-a-long-random-token'
+#       config_write: true
+#   }
+# 然后在 doona 登录时填入该 secret。改完需重启容器生效。
+api {
+    enabled: true
+    listen: '127.0.0.1:9527'
+    allow_anonymous_loopback: true
+}

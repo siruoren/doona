@@ -1,0 +1,6 @@
+# doona 一体镜像的默认配置（托管布局）。入口只允许一个 include 块，
+# api.dae 对 API 不可见，只能人工编辑。文件权限须为 0600/0640（dae 校验要求）。
+include {
+    config.d/*.dae
+    api.dae
+}

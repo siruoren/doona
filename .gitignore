@@ -20,3 +20,5 @@ shots/
 *.dockerimage
 docker/dist/
 compose.override.yml
+# compose 映射到本地的引擎配置目录（含 secret，不入库）
+/config/

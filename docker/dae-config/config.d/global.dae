@@ -1,0 +1,5 @@
+# 全局设置。留空使用默认值；常用项：
+#   lan_interface: auto    # 透明代理的 LAN 侧接口
+#   wan_interface: auto    # WAN 侧接口
+#   log_level: info
+global {}

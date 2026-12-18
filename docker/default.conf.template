@@ -1,8 +1,9 @@
-# doona 运行时配置。官方 nginx 镜像启动时用 envsubst 仅替换已定义的环境变量
-# （${DOONA_BACKEND_URL}），nginx 自身的 $uri/$host 等变量不受影响。
+# doona 一体镜像运行时配置。官方 nginx 镜像启动时用 envsubst 仅替换已定义的
+# 环境变量（${DOONA_UI_PORT}），nginx 自身的 $uri/$host 等变量不受影响。
+# 引擎与 nginx 同容器，原生 API 固定在容器内回环 9527。
 server {
-	listen 80;
-	listen [::]:80;
+	listen ${DOONA_UI_PORT};
+	listen [::]:${DOONA_UI_PORT};
 	server_name _;
 
 	root /usr/share/nginx/html;
@@ -14,15 +15,12 @@ server {
 	gzip_types text/plain text/css text/javascript application/javascript
 		application/json application/wasm image/svg+xml;
 
-	# doona 在首次打开时会探测同源 /api 以自动连接后端（probeHostedBackend），
-	# 因此这里必须反代引擎的原生 API。带变量的 proxy_pass 透传原始 URI，
-	# /api/v1/* 原样转发到 DOONA_BACKEND_URL。
+	# doona 在首次打开时会探测同源 /api 以自动连接后端（probeHostedBackend）。
+	# 改写 Host 为 listener 自身 authority，避免跨主机 Host 被拒。
 	location /api {
-		resolver 127.0.0.11 valid=30s ipv6=off;
-		set $doona_upstream ${DOONA_BACKEND_URL};
-		proxy_pass $doona_upstream;
+		proxy_pass http://127.0.0.1:9527;
 		proxy_http_version 1.1;
-		proxy_set_header Host $host;
+		proxy_set_header Host 127.0.0.1:9527;
 		proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
 		proxy_set_header Connection "";
 		# 引擎的日志、连接与流量事件按流返回，关闭缓冲避免长连接被截断。
