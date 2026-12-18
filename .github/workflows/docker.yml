@@ -70,7 +70,9 @@ jobs:
           CID=$(docker create doona:latest)
           trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
           docker cp "$CID":/usr/share/nginx/html "$RUNNER_TEMP/html"
-          docker cp "$CID":/etc/nginx/conf.d/default.conf "$RUNNER_TEMP/default.conf"
+          # conf.d/default.conf 在构建时仍是官方默认配置，模板由 entrypoint 在
+          # 运行时渲染，所以中继断言查模板文件本身。
+          docker cp "$CID":/etc/nginx/templates/default.conf.template "$RUNNER_TEMP/default.conf"
           docker cp "$CID":/usr/share/nginx/html/build-info.txt "$RUNNER_TEMP/build-info.txt"
           # 诊断：列出全部入口候选与标记分布（订阅解析代码在懒加载 chunk 里，
           # 不一定在入口 bundle，所以要查整个 assets 目录）
