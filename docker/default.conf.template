@@ -36,15 +36,16 @@ server {
 	}
 
 	# 订阅抓取中继：订阅服务普遍不带 CORS 头，前端直连会被浏览器拦截，
-	# 失败后改走此同源反代。鉴权用 auth_request 交给引擎：子请求把
-	# Authorization 头转给 dae，令牌有效返回 2xx 放行（不用正则匹配令牌
-	# 格式，避免 nginx 配置解析吞掉反斜杠导致永不匹配）。仅放行 http/https
-	# 目标。resolver 桥接用 docker 内嵌 DNS，宿主网络回落到本机 dnsmasq。
+	# 失败后改走此同源反代。目标 URL 经 X-Doona-Fetch-Url 请求头原样传递
+	# （查询参数会被 $arg_ 保持百分号编码，匹配不了 scheme 正则）。鉴权用
+	# auth_request 交给引擎：子请求把 Authorization 头转给 dae，令牌有效
+	# 返回 2xx 放行。仅放行 http/https 目标。resolver 桥接用 docker 内嵌
+	# DNS，宿主网络回落到本机 dnsmasq。
 	location = /fetch {
 		auth_request /_doona_auth;
-		if ($arg_url !~* "^https?://") { return 403; }
+		if ($http_x_doona_fetch_url !~* "^https?://") { return 403; }
 		resolver 127.0.0.11 127.0.0.1 valid=30s ipv6=off;
-		proxy_pass $arg_url;
+		proxy_pass $http_x_doona_fetch_url;
 		proxy_read_timeout 60s;
 		proxy_connect_timeout 15s;
 		proxy_hide_header Content-Disposition;

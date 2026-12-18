@@ -219,9 +219,14 @@ export function useNodesPage({go, query}: PageProps) {
         } catch (directError) {
           if (controller.signal.aborted) return;
           const token = currentCredential();
-          response = await fetch(`/fetch?url=${encodeURIComponent(url)}`, {
+          // URL 经请求头原样传递：查询参数会被 nginx 的 $arg_ 保持百分号编码，
+          // 触发 /fetch 的 scheme 校验 403；头字段值无编码歧义。
+          response = await fetch('/fetch', {
             signal: controller.signal,
-            ...(token ? {headers: {Authorization: 'Bearer ' + token}} : {})
+            headers: {
+              'X-Doona-Fetch-Url': url,
+              ...(token ? {Authorization: 'Bearer ' + token} : {})
+            }
           });
           if (!response.ok) throw new Error(String(response.status));
         }
