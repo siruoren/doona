@@ -45,7 +45,12 @@ strip_params() {
 add_node() { # $1=订阅名 $2=链接 → 0=新增 1=已存在 2=跳过
 	_L=$2
 	_HASH=$(printf '%s' "$_L" | md5sum | cut -c1-8)
-	_FRAG=${_L##*#}
+	# 链接带 # 片段时取片段作名字；没有片段（部分 vmess 链接）不能用整条
+	# 链接——${##*#} 不匹配时会返回原串，名字会变成 base64 的 JSON 内容。
+	case "$_L" in
+	*#*) _FRAG=${_L##*#} ;;
+	*) _FRAG='' ;;
+	esac
 	_NAME=$(printf '%s' "$_FRAG" | tr -c '[:alnum:]._-' '-' | sed -E 's/-+/-/g; s/^-//; s/-$//' | cut -c1-48)
 	_NAME="$1-${_NAME:-node}-$_HASH"
 	_BODY=$(jq -cn --arg n "$_NAME" --arg l "$_L" '{name: $n, link: $l}')
