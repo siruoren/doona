@@ -51,11 +51,13 @@ server {
 	}
 	location = /_doona_auth {
 		internal;
-		proxy_pass http://127.0.0.1:9527/api/v1/runtime/settings;
+		# dae 原生端点（runtime/settings 是 honk 的，dae 返回 404）。
+		proxy_pass http://127.0.0.1:9527/api/v1/runtime;
 		proxy_pass_request_body off;
 		proxy_set_header Content-Length "";
-		# 与 /api 相同：Host 与 Origin 改写为 listener 自身 authority，
-		# 否则 dae 的 allowed_hosts / CSRF 校验会拒绝子请求（403）。
+		# 子请求不会自动携带原始请求头，显式转发令牌；Host/Origin 与 /api
+		# 一致改写为 listener 自身 authority，否则 dae 的校验会拒绝。
+		proxy_set_header Authorization $http_authorization;
 		proxy_set_header Host 127.0.0.1:9527;
 		proxy_set_header Origin http://127.0.0.1:9527;
 		proxy_set_header Connection "";
