@@ -10,35 +10,13 @@ if [ ! -f /etc/dae/config.dae ]; then
 	cp -a /opt/doona/dae-config/. /var/lib/doona/config/
 fi
 
-# geodata：数据卷里没有全量版标记时（首次启动或仍是镜像自带的精简种子——缺
-# gfw/telegram 等分类，会导致含 code gfw/telegram 的策略提交失败）每次启动
-# 自动下载全量版升级。直连 GitHub 失败改走 ghproxy 前缀；两者都失败回落
-# 镜像内种子，保证服务可用。下载发生在 dae 启动之前，dae 装载的即是全量版。
-# 下载成功写入标记（.full-<文件名>），下次启动不再重复；运行中的容器由
-# geo-refresh.sh（cron 登记）经 dae 原生 API 完成同样的升级并即时 reload。
-# 粗检内容非 HTML：ghproxy 类前缀失效时返回网页，不能当作 geodata 安装。
-GEO_DIR=/usr/local/share/dae
-GEO_DATA=/var/lib/doona/geodata
-ensure_geo() { # $1=文件名 $2=直连下载地址
-	[ -f "$GEO_DIR/$1" ] && [ -f "$GEO_DATA/.full-$1" ] && return 0
-	if wget -q -T 120 -O "$GEO_DIR/$1.tmp" "$2" 2>/dev/null \
-		|| wget -q -T 120 -O "$GEO_DIR/$1.tmp" "https://ghproxy.com/$2" 2>/dev/null; then
-		if [ "$(head -c 1 "$GEO_DIR/$1.tmp")" = "<" ]; then
-			rm -f "$GEO_DIR/$1.tmp"
-			echo "geodata: download returned a web page, keeping existing $1" >&2
-		else
-			mv "$GEO_DIR/$1.tmp" "$GEO_DIR/$1"
-			touch "$GEO_DATA/.full-$1"
-			echo "geodata: installed full $1"
-			return 0
-		fi
-	else
-		rm -f "$GEO_DIR/$1.tmp"
-	fi
-	[ -f "$GEO_DIR/$1" ] || { cp -a "/opt/doona/geodata/$1" "$GEO_DIR/$1"; echo "geodata: using bundled seed $1" >&2; }
-}
-ensure_geo geosite.dat https://github.com/v2fly/domain-list-community/releases/latest/download/geosite.dat
-ensure_geo geoip.dat https://github.com/v2fly/geoip/releases/latest/download/geoip.dat
+# geodata 懒加载：启动不下载。文件缺失时先用镜像内精简种子垫底，保证 dae
+# 可启动；配置实际引用 geosite:/geoip: 分类时才由 geo-refresh.sh（cron 登记）
+# 在后台异步下载全量版并 reload，成功后写标记 .full-geodata，此后不再下载
+# 更新。启动即引用缺失分类导致 dae 退出的情形由下方安全模式兜底。
+if [ ! -f /usr/local/share/dae/geosite.dat ] || [ ! -f /usr/local/share/dae/geoip.dat ]; then
+	cp -a /opt/doona/geodata/. /var/lib/doona/geodata/
+fi
 
 # 后端 token 管理（token 模式 + config_write，关闭匿名访问）。优先级：
 #   1. compose 环境变量 DOONA_API_TOKEN

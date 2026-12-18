@@ -1,18 +1,23 @@
 #!/bin/sh
 # SPDX-License-Identifier: AGPL-3.0-only
-# geodata 运行时升级：数据卷里没有全量标记（.full-geosite.dat/.full-geoip.dat）
-# 时，调 dae 原生 POST /api/v1/geodata/update——引擎自行下载、校验可解析、
-# 替换已加载文件并 reload datapath，运行中的容器即时生效、无需重启。
-# 成功后写标记不再重复；失败引擎保留旧文件，由 cron 下一轮重试。标记也可由
-# entrypoint 启动级下载写入，二者共用同一套标记。
+# geodata 懒加载：仅当配置实际引用 geosite:/geoip: 分类且全量版尚未安装时，
+# 才经 dae 原生 POST /api/v1/geodata/update 后台异步下载——引擎自行下载、
+# 校验可解析、替换已加载文件并 reload datapath，不阻塞启动、无需重启。
+# 成功后写标记 .full-geodata，此后本脚本空转退出，永不再下载更新；
+# 失败引擎保留旧文件，由 cron 下一轮重试。
+# 扫描范围含安全模式备份（failed-*）：配置引用缺失分类导致 dae 启动失败、
+# 被回退为默认配置时，备份仍会触发下载，装好后用户即可在页面修正配置。
 API=http://127.0.0.1:9527
+CFG=/var/lib/doona/config
 GEO_DIR=/var/lib/doona/geodata
 LOG=/var/lib/doona/log/subsync.log
+MARK=$GEO_DIR/.full-geodata
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] geodata: $*" >> "$LOG"; }
-mark() { mkdir -p "$GEO_DIR"; touch "$GEO_DIR/.full-geosite.dat" "$GEO_DIR/.full-geoip.dat"; }
 
-[ -f "$GEO_DIR/.full-geosite.dat" ] && [ -f "$GEO_DIR/.full-geoip.dat" ] && exit 0
+[ -f "$MARK" ] && exit 0
+# 配置（含备份）未引用 geodata 分类时不下载
+grep -rlsE 'geosite:|geoip:' "$CFG" >/dev/null 2>&1 || exit 0
 TOKEN=$(sed -n "s/^[[:space:]]*secret:[[:space:]]*'\([^']*\)'.*/\1/p" /etc/dae/api.dae 2>/dev/null | head -n 1)
 [ -n "$TOKEN" ] || exit 0
 
@@ -29,7 +34,8 @@ while [ "$_N" -lt 18 ]; do
 		| jq -r '.status // empty' 2>/dev/null)
 	case "$_S" in
 	succeeded)
-		mark
+		mkdir -p "$GEO_DIR"
+		touch "$MARK"
 		log "full geodata installed, datapath reloaded"
 		exit 0
 		;;

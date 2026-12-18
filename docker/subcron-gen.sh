@@ -30,6 +30,6 @@ done
 # 节点集变化监视：任何来源增删节点后（每分钟比对一次哈希）触发配置 reload，
 # 使分组 filter 重新求值，新节点自动加入匹配的分组。始终登记，与订阅无关。
 echo "* * * * * /usr/local/bin/group-refresh.sh" >> "$CRON_DIR/doona-subs"
-# geodata 运行时升级：数据卷仍是精简种子时（无 .full-* 标记）每 5 分钟经
-# dae 原生 API 下载全量版并 reload datapath，即时生效；成功后脚本空转退出。
+# geodata 懒加载：配置引用 geosite/geoip 分类且全量版未安装时（无 .full-geodata
+# 标记），每 5 分钟经 dae 原生 API 后台下载并 reload，成功写标记后不再下载。
 echo "*/5 * * * * /usr/local/bin/geo-refresh.sh" >> "$CRON_DIR/doona-subs"
