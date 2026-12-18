@@ -37,6 +37,25 @@ function accepted(result: {data?: Omit<OperationAccepted, 'retryAfter'>; respons
   return {...data(result), retryAfter: retryAfter(result.response)};
 }
 
+// dae 的分享链接解析器不认识部分节点链接参数（如 Xray 专属的 packetEncoding），
+// 会以 422 unsupported_value 拒绝整个链接。发送前移除：
+// - packetEncoding 恒为冗余（dae 用自己的 UDP 处理）；
+// - 无 TLS（security=none 或未声明）时，sni/fp/alpn/flow 均无意义。
+// 带 TLS 的链接保留这些参数原样发送。
+function sanitizeNodeLink(link: string): string {
+  let sanitized = link.replace(/[?&]packetEncoding=[^&]*/g, '');
+  if (!/[?&]security=(?!none)/.test(sanitized)) {
+    sanitized = sanitized
+      .replace(/[?&]security=none/g, '')
+      .replace(/[?&](?:sni|fp|alpn|flow)=[^&]*/g, '');
+  }
+  sanitized = sanitized.replace(/\?&/g, '?').replace(/&&+/g, '&').replace(/[?&]$/, '');
+  // 被删的是首个查询参数时 ? 会丢失，把第一个 & 还原成 ?
+  if (sanitized.includes('?')) return sanitized;
+  const amp = sanitized.indexOf('&');
+  return amp === -1 ? sanitized : sanitized.slice(0, amp) + '?' + sanitized.slice(amp + 1);
+}
+
 // A JSON read that succeeds with no body fails at the transport, where the request is known. Only the first non-empty
 // chunk is read, from a copy, so the caller still reads the whole body.
 const expectsJson = (request: Request) => request.headers.get('Accept')?.includes('application/json') ?? false;
@@ -372,7 +391,8 @@ export function createApi(base: string, token?: string, clock: ServerClock = cre
     // replay, so they go through the plain client.
     createProvider: async (body, signal) => resultOrAccepted(await client.POST('/api/v1/providers', {body, signal})),
     deleteProvider: async (id, signal) => resultOrAccepted(await client.DELETE('/api/v1/providers/{provider_id}', {params: {path: {provider_id: id}}, signal})),
-    createNode: async (body, signal) => resultOrAccepted(await client.POST('/api/v1/nodes', {body, signal})),
+    // 输入框保持用户原链接；dae 的分享链接解析器不支持的参数在发送前移除。
+    createNode: async (body, signal) => resultOrAccepted(await client.POST('/api/v1/nodes', {body: body.link ? {...body, link: sanitizeNodeLink(body.link)} : body, signal})),
     deleteNode: async (id, signal) => resultOrAccepted(await client.DELETE('/api/v1/nodes/{node_id}', {params: {path: {node_id: id}}, signal})),
     deleteGroup: async (id, signal) => resultOrAccepted(await client.DELETE('/api/v1/groups/{group_id}', {params: {path: {group_id: id}}, signal})),
     geodata: async signal => read(await client.GET('/api/v1/geodata', {signal})),
