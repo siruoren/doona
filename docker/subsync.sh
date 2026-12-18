@@ -77,12 +77,62 @@ add_node() { # $1=订阅名 $2=链接 → 0=新增 1=已存在 2=跳过
 	return 2
 }
 
+# provider 化同步（主路径）：整包订阅交给 dae 原生 provider——引擎一次激活
+# 带入全部节点（逐个内联添加时每个节点都要全量激活配置，几十个节点要几分钟；
+# provider 一次完成），节点名取自订阅内容本身，节点页可看到状态/流量/到期。
+# update_interval=0 由本脚本的 cron 控制刷新节奏；cache=true 保留上次抓取
+# 内容，断网重启也能加载。
+provider_id() { # $1=订阅名 → id（不存在输出空）
+	api_get "/api/v1/providers?limit=100" 2>/dev/null \
+		| jq -r --arg n "$1" '.providers[]? | select(.kind == "subscription" and .name == $n) | .id' 2>/dev/null | head -n 1
+}
+provider_url() { # $1=订阅名 → 配置的 url（可能被掩码，仅用于变更比对）
+	api_get "/api/v1/providers?limit=100" 2>/dev/null \
+		| jq -r --arg n "$1" '.providers[]? | select(.kind == "subscription" and .name == $n) | .url_redacted // ""' 2>/dev/null | head -n 1
+}
+migrate_inline() { # $1=订阅名：删除该订阅名下旧的内联节点（一次性迁移，best-effort）
+	_IDS=$(api_get "/api/v1/nodes?limit=1000" 2>/dev/null \
+		| jq -r --arg p "$1-" '.nodes[]? | select(.name | startswith($p)) | .id' 2>/dev/null)
+	_N=0
+	for _ID in $_IDS; do
+		[ -n "$_ID" ] || continue
+		api_delete "/api/v1/nodes/$_ID" >/dev/null 2>&1 && _N=$((_N + 1))
+	done
+	log "migrated: $_N old inline nodes removed for $1"
+}
+
 sync() { # $1=订阅名
 	_F="$SUBS/$1.json"
 	[ -f "$_F" ] || { log "no config for $1"; return 1; }
 	_URL=$(jq -r '.url // empty' "$_F")
 	[ -n "$_URL" ] || { log "no url in $1"; return 1; }
 	log "== sync $1 begin =="
+
+	_PID=$(provider_id "$1")
+	if [ -n "$_PID" ] && [ "$(provider_url "$1")" != "$_URL" ]; then
+		api_delete "/api/v1/providers/$_PID" >/dev/null 2>&1 && log "provider url changed, recreated"
+		_PID=$(provider_id "$1")
+	fi
+	if [ -z "$_PID" ]; then
+		_BODY=$(jq -cn --arg n "$1" --arg u "$_URL" '{name: $n, kind: "subscription", url: $u, update_interval: 0, cache: true}')
+		if api_post /api/v1/providers "$_BODY"; then
+			log "provider $1 created, nodes arrive in one activation"
+			migrate_inline "$1"
+			log "== sync $1 done (provider mode) =="
+			return 0
+		fi
+		log "provider create failed, falling back to inline adds"
+	else
+		# 已存在：刷新一次（引擎抓取订阅并整包替换节点，消失的节点自动清除）
+		if api_post "/api/v1/providers/$_PID/refresh" '{}' >/dev/null 2>&1; then
+			log "provider $1 refresh queued (one activation)"
+			log "== sync $1 done (provider mode) =="
+			return 0
+		fi
+		log "provider refresh failed, falling back to inline adds"
+	fi
+
+	# 兜底：逐个内联添加（provider 能力不可用或引擎拒绝该订阅时）
 	_BODY=$(wget -q -O- --timeout=90 "$_URL" 2>/dev/null) || { log "fetch failed: $_URL"; return 1; }
 	# 无 scheme 的内容按 base64（含 URL-safe 变体）尝试解码
 	if ! printf '%s' "$_BODY" | grep -q '://'; then
@@ -94,7 +144,7 @@ sync() { # $1=订阅名
 		| sort -u)
 	[ -n "$LINKS" ] || { log "no proxy links found in $1"; return 1; }
 	_COUNT=$(printf '%s\n' "$LINKS" | wc -l)
-	log "links: $_COUNT"
+	log "links: $_COUNT (inline fallback)"
 
 	EXISTING_NAMES=$(api_get "/api/v1/nodes?limit=1000" 2>/dev/null \
 		| jq -r --arg p "$1-" '.nodes[]? | select(.name | startswith($p)) | .name' 2>/dev/null || true)
@@ -117,7 +167,7 @@ sync() { # $1=订阅名
 			[ -n "$_ID" ] || continue
 			api_delete "/api/v1/nodes/$_ID" >/dev/null 2>&1 && log "removed stale node: $_ID"
 		done
-	log "== sync $1 done: added=$_OK exists=$_DUP skipped=$_SKIP =="
+	log "== sync $1 done (inline fallback): added=$_OK exists=$_DUP skipped=$_SKIP =="
 }
 
 case "$1" in
