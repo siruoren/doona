@@ -210,6 +210,28 @@ export function useNodesPage({go, query}: PageProps) {
     const controller = new AbortController();
     void (async () => {
       subResolved.current.set(dialog, url);
+      // 订阅 URL 优先登记：容器侧先写入定时更新配置（crontab 配置源，每天凌晨
+      // 一点自动更新），由 provider 同步整包导入（一次激活带入全部节点）。
+      // 登记成功即完成添加，无需回填手动批量提交。
+      try {
+        const regToken = currentCredential();
+        const registered = await fetch('/subscription-sync', {
+          method: 'POST',
+          signal: controller.signal,
+          headers: {
+            'Content-Type': 'application/json',
+            ...(regToken ? {Authorization: 'Bearer ' + regToken} : {})
+          },
+          body: JSON.stringify({url})
+        });
+        const result = (await registered.json().catch(() => null)) as {status?: string} | null;
+        if (registered.ok && (result?.status === 'registered' || result?.status === 'exists')) {
+          toast('positive', t('nodes.subAutoRegistered'));
+          return;
+        }
+      } catch {
+        // 登记端点不可用（旧镜像或网络问题）时回退为抓取解析回填的旧流程。
+      }
       try {
         let response: Response;
         try {
@@ -234,28 +256,6 @@ export function useNodesPage({go, query}: PageProps) {
         if (!links.length) {
           toast('warning', t('nodes.subNoLinks'));
           return;
-        }
-        // 订阅 URL 自动登记：容器侧写入定时更新配置（每天凌晨一点自动更新）
-        // 并立即后台同步导入（分批 + 逐条容错），成功则无需再手动批量提交。
-        // 登记 endpoint 不存在（旧镜像）或失败时回退为原有回填手动添加流程。
-        try {
-          const regToken = currentCredential();
-          const registered = await fetch('/subscription-sync', {
-            method: 'POST',
-            signal: controller.signal,
-            headers: {
-              'Content-Type': 'application/json',
-              ...(regToken ? {Authorization: 'Bearer ' + regToken} : {})
-            },
-            body: JSON.stringify({url})
-          });
-          const result = (await registered.json().catch(() => null)) as {status?: string} | null;
-          if (registered.ok && (result?.status === 'registered' || result?.status === 'exists')) {
-            toast('positive', t('nodes.subAutoRegistered'));
-            return;
-          }
-        } catch {
-          // 网络/镜像不支持时静默回退到手动批量添加。
         }
         setHeaders(null);
         setBatchErrors([]);

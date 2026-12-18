@@ -1,0 +1,79 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>doona 订阅更新</title>
+<script src="./doona-token.js"></script>
+<style>
+	:root { color-scheme: dark; }
+	body { margin: 0; background: #14161a; color: #e7e9ee; font: 14px/1.5 system-ui, sans-serif; }
+	main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
+	h1 { font-size: 18px; margin: 0 0 4px; }
+	p.tip { margin: 0 0 16px; color: #9aa1ac; font-size: 13px; }
+	table { width: 100%; border-collapse: collapse; background: #1b1e24; border-radius: 10px; overflow: hidden; }
+	th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #262a31; vertical-align: top; }
+	th { color: #9aa1ac; font-weight: 600; font-size: 12px; background: #20242b; }
+	tr:last-child td { border-bottom: 0; }
+	code.url { word-break: break-all; color: #c9d1dc; font-size: 12px; }
+	.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
+	.on { background: #1d3324; color: #7fd39a; }
+	.off { background: #3a2a1d; color: #e0a06a; }
+	button { border: 0; border-radius: 6px; padding: 5px 12px; cursor: pointer; font-size: 13px; }
+	.del { background: #3d2226; color: #ff8f96; }
+	.del:hover { background: #4d282d; }
+	.empty { padding: 28px; text-align: center; color: #9aa1ac; }
+	.back { color: #6ea8ff; text-decoration: none; font-size: 13px; }
+	#msg { margin-left: 12px; font-size: 13px; color: #9aa1ac; }
+</style>
+</head>
+<body>
+<main>
+	<h1>定时更新订阅</h1>
+	<p class="tip">URL 订阅条目按计划自动更新（整包导入，消失节点自动清除）。<a class="back" href="./">返回 doona</a><span id="msg"></span></p>
+	<table id="tb" hidden>
+		<thead><tr><th>名称</th><th>订阅地址</th><th>更新计划</th><th>状态</th><th></th></tr></thead>
+		<tbody id="rows"></tbody>
+	</table>
+	<div id="empty" class="empty" hidden>暂无订阅条目。在 doona 节点页粘贴订阅地址即可自动登记。</div>
+</main>
+<script>
+	const TOKEN = window.__DOONA_TOKEN__ || '';
+	const auth = TOKEN ? {Authorization: 'Bearer ' + TOKEN} : {};
+	const $ = id => document.getElementById(id);
+	const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+	const schedule = e => e.daily_hour !== undefined && e.daily_hour !== null ? '每天 ' + String(e.daily_hour).padStart(2, '0') + ':00' : '每 ' + (e.interval_hours ?? 6) + ' 小时';
+	async function load() {
+		let items = [];
+		try {
+			const r = await fetch('/subscription-list', {headers: auth, cache: 'no-store'});
+			items = await r.json();
+		} catch { $('msg').textContent = '加载失败，请刷新重试'; return; }
+		$('tb').hidden = !items.length;
+		$('empty').hidden = !!items.length;
+		$('rows').innerHTML = items.map(e =>
+			'<tr><td>' + esc(e.name) + '</td><td><code class="url">' + esc(e.url) + '</code></td><td>' + esc(schedule(e)) +
+			'</td><td><span class="badge ' + (e.enabled ? 'on">启用' : 'off">停用') + '</span></td>' +
+			'<td><button class="del" data-name="' + esc(e.name) + '">删除</button></td></tr>'
+		).join('');
+	}
+	document.addEventListener('click', async event => {
+		const btn = event.target.closest('button.del');
+		if (!btn) return;
+		const name = btn.dataset.name;
+		btn.disabled = true;
+		try {
+			const r = await fetch('/subscription-delete', {
+				method: 'POST',
+				headers: {...auth, 'Content-Type': 'application/json'},
+				body: JSON.stringify({name})
+			});
+			const result = await r.json().catch(() => ({}));
+			$('msg').textContent = result.status === 'deleted' ? '已删除 ' + name : '删除失败（' + (result.status || r.status) + '）';
+		} catch { $('msg').textContent = '删除失败，请重试'; }
+		load();
+	});
+	load();
+</script>
+</body>
+</html>

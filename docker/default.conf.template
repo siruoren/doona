@@ -75,6 +75,28 @@ server {
 		proxy_set_header Connection "";
 	}
 
+	# /sub 页面与订阅条目管理：列出/删除定时更新配置里的 URL 订阅条目。
+	# 页面读取 doona-token.js 注入的令牌调用管理端点，鉴权与 /fetch 相同。
+	location = /sub {
+		auth_request /_doona_auth;
+		try_files /sub.html =404;
+		add_header Cache-Control "no-cache";
+	}
+	location = /subscription-list {
+		auth_request /_doona_auth;
+		proxy_pass http://127.0.0.1:9528/cgi-bin/sub-list.sh;
+		proxy_set_header Host 127.0.0.1:9528;
+		proxy_set_header Connection "";
+	}
+	location = /subscription-delete {
+		auth_request /_doona_auth;
+		if ($request_method != POST) { return 405; }
+		client_max_body_size 4k;
+		proxy_pass http://127.0.0.1:9528/cgi-bin/sub-delete.sh;
+		proxy_set_header Host 127.0.0.1:9528;
+		proxy_set_header Connection "";
+	}
+
 	# 带哈希的产物与字体不可变，可长缓存；index.html 与 service worker 需每次校验。
 	location /assets/ {
 		add_header Cache-Control "public, max-age=31536000, immutable";
