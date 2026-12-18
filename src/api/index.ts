@@ -24,6 +24,8 @@ export const startedOnMock = () => mockFactory !== undefined;
 const credential = (profile: Profile | undefined) => (profile?.api ? sessionToken(profile.id, profile.api) : null) ?? profile?.token;
 // Whether this tab holds a bearer: a password session kept in this browser or the profile's configured one.
 export const holdsCredential = () => !!credential(pinnedProfile());
+// The credential this tab sends as a Bearer header; the same-origin /fetch relay reuses it for access control.
+export const currentCredential = () => credential(pinnedProfile());
 // Whether this tab expects to be let in before the backend has answered: it holds a bearer, or it has no profile and
 // runs the built-in demo, which asks for none. Read it after detectHostedBackend, which gives a hosted backend a profile.
 export const expectsAccess = () => !pinnedProfile() || holdsCredential();

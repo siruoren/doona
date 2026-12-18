@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {useT, useLang, formatList} from '../../i18n';
-import {getApi} from '../../api/index';
+import {getApi, currentCredential} from '../../api/index';
 import {
   readConfigFresh,
   useCapabilities,
@@ -211,8 +211,20 @@ export function useNodesPage({go, query}: PageProps) {
     void (async () => {
       subResolved.current.set(dialog, url);
       try {
-        const response = await fetch(url, {signal: controller.signal});
-        if (!response.ok) throw new Error(String(response.status));
+        let response: Response;
+        try {
+          // 先直连（订阅服务带 CORS 头时最直接）；被浏览器拦截（普遍如此）再走同源 /fetch 中继。
+          response = await fetch(url, {signal: controller.signal});
+          if (!response.ok) throw new Error(String(response.status));
+        } catch (directError) {
+          if (controller.signal.aborted) return;
+          const token = currentCredential();
+          response = await fetch(`/fetch?url=${encodeURIComponent(url)}`, {
+            signal: controller.signal,
+            ...(token ? {headers: {Authorization: 'Bearer ' + token}} : {})
+          });
+          if (!response.ok) throw new Error(String(response.status));
+        }
         const links = extractSubscriptionLinks(await response.text());
         if (!links.length) {
           toast('warning', t('nodes.subNoLinks'));
@@ -555,7 +567,9 @@ export function useNodesPage({go, query}: PageProps) {
         }
         const failed = errors.length + batch.rows.filter(row => row.error).length;
         toast(failed ? 'warning' : 'positive', t('nodes.batchAdded', {n: addedNames.length, failed}));
-        await joinPickedGroups(addedNames);
+        // 订阅级导入（数百节点）不自动加入分组：分组声明会展开全部名称，可能超出
+        // 配置写入的大小限制；节点保持已添加状态，稍后可在界面手动加入分组。
+        if (addedNames.length <= 200) await joinPickedGroups(addedNames);
         if (isCurrent()) {
           setForm(previous => ({
             ...previous,

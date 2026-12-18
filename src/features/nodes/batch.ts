@@ -7,7 +7,8 @@ export function parseNodeLinks(value: string, existing: string[], t: Translator,
     .map(line => line.trim())
     .filter(Boolean);
   const used = new Set(existing);
-  const rows = links.slice(0, 200).map((link, id) => {
+  // 订阅解析可达上千条：一次一条 POST，不受单请求体限制，上限放宽到 2000。
+  const rows = links.slice(0, 2000).map((link, id) => {
     let name = '',
       host = '';
     try {
@@ -32,7 +33,7 @@ export function parseNodeLinks(value: string, existing: string[], t: Translator,
             : t('nodes.batchLinkTooLong');
     return {id: String(id), link, name, scheme: link.split(':', 1)[0], error, errorSummary};
   });
-  return {rows, multiple: links.length > 1, error: links.length > 200 ? t('nodes.batchLimit') : null};
+  return {rows, multiple: links.length > 1, error: links.length > 2000 ? t('nodes.batchLimit') : null};
 }
 
 // 订阅内容 → 节点链接列表：无 scheme 的内容按 base64（含 URL-safe 变体）尝试

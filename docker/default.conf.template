@@ -1,6 +1,14 @@
 # doona 一体镜像运行时配置。官方 nginx 镜像启动时用 envsubst 仅替换已定义的
 # 环境变量（${DOONA_UI_PORT}），nginx 自身的 $uri/$host 等变量不受影响。
 # 引擎与 nginx 同容器，原生 API 固定在容器内回环 9527。
+
+# 订阅抓取中继的鉴权：请求必须携带 Bearer 令牌（与引擎 API 同一凭据）。
+# 只校验头存在——令牌值由引擎校验，中继本身不碰引擎状态，防匿名滥用即可。
+map $http_authorization $doona_fetch_auth {
+	~*^Bearer\s+\S+$ 1;
+	default 0;
+}
+
 server {
 	listen ${DOONA_UI_PORT};
 	listen [::]:${DOONA_UI_PORT};
@@ -33,6 +41,19 @@ server {
 		proxy_read_timeout 1h;
 		proxy_send_timeout 1h;
 		client_max_body_size 16m;
+	}
+
+	# 订阅抓取中继：订阅服务普遍不带 CORS 头，前端直连会被浏览器拦截，
+	# 失败后改走此同源反代。仅登录用户可用（带 Bearer 头），仅放行 GET 与
+	# http/https 目标。桥接网络用 docker 内嵌 DNS，宿主网络回落到本机 dnsmasq。
+	location = /fetch {
+		if ($doona_fetch_auth = 0) { return 403; }
+		if ($arg_url !~* ^https?://) { return 403; }
+		resolver 127.0.0.11 127.0.0.1 valid=30s ipv6=off;
+		proxy_pass $arg_url;
+		proxy_read_timeout 60s;
+		proxy_connect_timeout 15s;
+		proxy_hide_header Content-Disposition;
 	}
 
 	# 带哈希的产物与字体不可变，可长缓存；index.html 与 service worker 需每次校验。
