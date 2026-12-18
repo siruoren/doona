@@ -6,7 +6,10 @@
 #
 # dae 引擎做透明代理需要宿主网络与特权（TC eBPF）。宿主网络下 ports 无效，
 # nginx 直接绑定宿主端口；OpenWrt 上 80 常被 uhttpd 占用，可用 DOONA_UI_PORT=8080。
-# 配置目录映射到本地 ./config；首次启动自动播种默认配置（含 api.dae 与 config.d/）。
+# 所有用户状态统一映射到本地 ./data：
+#   ./data/config   dae 配置（含 api.dae 与 config.d/，首次启动自动播种）
+#   ./data/geodata  geoip/geosite（doona 界面可更新，更新随卷持久化）
+#   ./data/log      引擎日志（global.log_file 配置后写入）
 services:
   doona:
     image: doona:latest
@@ -20,7 +23,7 @@ services:
     environment:
       DOONA_UI_PORT: ${DOONA_UI_PORT:-80}
     volumes:
-      - ./config:/etc/dae
+      - ./data:/var/lib/doona
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:$$DOONA_UI_PORT/index.html"]
       interval: 30s

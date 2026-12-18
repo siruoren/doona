@@ -3,10 +3,14 @@
 # 前后端一体启动：dae 后台运行，nginx 前台常驻；dae 退出则结束容器。
 set -e
 
-# 首次启动（或映射目录为空时）播种默认配置；映射到本地后可人工修改。
+# 统一数据根（compose 映射到本地 ./data）：首次启动播种默认配置与 geodata；
+# geodata 可经 doona 界面更新，更新结果随卷持久化。
+mkdir -p /var/lib/doona/config /var/lib/doona/geodata /var/lib/doona/log
 if [ ! -f /etc/dae/config.dae ]; then
-	mkdir -p /etc/dae
-	cp -a /opt/doona/dae-config/. /etc/dae/
+	cp -a /opt/doona/dae-config/. /var/lib/doona/config/
+fi
+if [ ! -f /usr/local/share/dae/geoip.dat ]; then
+	cp -a /opt/doona/geodata/. /var/lib/doona/geodata/
 fi
 
 dae run -c /etc/dae/config.dae &

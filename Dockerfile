@@ -6,6 +6,11 @@
 # - 第二阶段：从官方 dae 镜像取引擎二进制与 geodata
 # - 运行阶段：nginx:stable-alpine 同时托管 UI 与 /api 反代，镜像内无构建工具
 # 平台覆盖与 dae 官方镜像一致：amd64 / 386 / arm64 / armv7（树莓派 4B、OpenWrt）。
+#
+# 持久化统一路径：/var/lib/doona（compose 映射到本地 ./data），
+# 子目录 config（dae 配置）、geodata（geoip/geosite，可经 doona 界面更新）、log。
+# 镜像内 /etc/dae、/usr/local/share/dae、/var/log/dae 均为指向它的符号链接，
+# 首次启动由 entrypoint 播种。
 ARG DAE_IMAGE=daeuniverse/dae:2.1.3
 
 # UI 构建固定在构建机平台运行：node:22-alpine 没有 386 变体，且产物是
@@ -23,15 +28,22 @@ RUN pnpm run build
 FROM ${DAE_IMAGE} AS engine
 
 FROM nginx:stable-alpine AS runtime
+# 引擎与自带 geodata 先放到镜像内的种子目录，首次启动由 entrypoint 复制到数据根。
 COPY --from=engine /usr/local/bin/dae /usr/local/bin/dae
-COPY --from=engine /usr/local/share/dae/ /usr/local/share/dae/
+COPY --from=engine /usr/local/share/dae/ /opt/doona/geodata/
 COPY --from=ui-build /src/dist /usr/share/nginx/html
 COPY docker/default.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/dae-config/ /opt/doona/dae-config/
 COPY docker/entrypoint.sh /usr/local/bin/doona-entrypoint.sh
 # 托管布局要求配置文件不得同组可写/可执行（dae 的 config_write 校验条件）。
+# dae 的默认路径（配置 /etc/dae、geodata /usr/local/share/dae、日志 /var/log/dae）
+# 全部指向统一数据根，一个本地目录映射即可持久化所有用户状态。
 RUN chmod +x /usr/local/bin/doona-entrypoint.sh \
-	&& find /opt/doona/dae-config -type f -exec chmod 0600 {} \;
+	&& find /opt/doona/dae-config -type f -exec chmod 0600 {} \; \
+	&& mkdir -p /var/lib/doona \
+	&& ln -s /var/lib/doona/config /etc/dae \
+	&& ln -s /var/lib/doona/geodata /usr/local/share/dae \
+	&& ln -s /var/lib/doona/log /var/log/dae
 # 引擎原生 API 在容器内回环监听 9527，仅经 nginx /api 反代访问，不对外暴露。
 ENV DOONA_UI_PORT=80
 EXPOSE 80
