@@ -4,9 +4,9 @@
 #   docker compose up -d
 #   浏览器打开 http://<设备 IP>:2026 ，doona 自动探测后端并连接。
 #
-# 默认桥接网络：Web 端口 2026 经 ports 映射，无需占用宿主网络栈。
-# 引擎的透明代理（接管 LAN/本机流量，TC eBPF）需要宿主网络：需要时删除
-# ports 一段并加入 network_mode: host（此时 nginx 直接绑定宿主 2026 端口）。
+# 默认 host 网络：nginx 直接绑定宿主 2026 端口，SOCKS5 入站直接监听宿主
+# 20170；引擎可绑定宿主接口做透明代理（接管 LAN/本机流量，TC eBPF）。
+# 想回到桥接网络：删除 network_mode: host，取消注释 ports 一段。
 # 所有用户状态统一映射到本地 ./data：
 #   ./data/config   dae 配置（含 api.dae 与 config.d/，首次启动自动播种）
 #   ./data/geodata  geoip/geosite（doona 界面可更新，更新随卷持久化）
@@ -24,19 +24,19 @@ services:
       dockerfile: Dockerfile
     container_name: doona
     restart: unless-stopped
-    # 引擎加载 eBPF 需要特权；桥接网络下仅作配置与监控面板使用。
+    # 引擎加载 eBPF 并绑定宿主接口需要特权。
     privileged: true
-    ports:
-      # Web 端口：默认 2026，宿主/容器两侧跟随同一变量
-      - "${DOONA_UI_PORT:-2026}:${DOONA_UI_PORT:-2026}"
-      # 对外 SOCKS5 入站（类似 v2rayA 的端口设置）：LAN 设备代理指向
-      # socks5://<设备IP>:20170，流量按 dae 全局路由规则转发；0 关闭
-      - "${DOONA_SOCKS_PORT:-20170}:${DOONA_SOCKS_PORT:-20170}"
-      # 原生 API 只绑定容器内回环 127.0.0.1:9527，桥接映射到它无法连通；
-      # 浏览器经 nginx /api 反代访问，无需此行。
-      # - 9527:9527
+    # host 网络：nginx 绑定宿主 ${DOONA_UI_PORT}，microsocks 绑定宿主
+    # ${DOONA_SOCKS_PORT}，dae 绑定宿主接口；/sys/fs/bpf 为宿主原生挂载
+    # （宿主需确保已挂载 bpffs：mount | grep bpf，缺失时
+    #   mount -t bpf bpffs /sys/fs/bpf）。
+    network_mode: host
+    # 桥接网络时的端口映射（host 模式下必须删除，否则与 network_mode 冲突）：
+    # ports:
+    #   - "${DOONA_UI_PORT:-2026}:${DOONA_UI_PORT:-2026}"
+    #   - "${DOONA_SOCKS_PORT:-20170}:${DOONA_SOCKS_PORT:-20170}"
     environment:
-      # nginx 监听端口，默认 2026（镜像 ENV 同值）
+      # nginx 监听端口，默认 2026（host 模式下即宿主端口；镜像 ENV 同值）
       DOONA_UI_PORT: ${DOONA_UI_PORT:-2026}
       # SOCKS5 入站端口（0 关闭）；认证可选，USER 与 PASS 需同时设置。
       # 无认证时请仅在可信局域网开放。
@@ -53,9 +53,6 @@ services:
       DOONA_API_TOKEN: ${DOONA_API_TOKEN:-replace-with-a-long-random-token}
     volumes:
       - ./data:/var/lib/doona
-      # 引擎需要宿主的 bpffs（TC eBPF 程序 pin 目录）；宿主需确保已挂载 bpffs：
-      # mount | grep bpf 检查，缺失时在宿主执行 mount -t bpf bpffs /sys/fs/bpf
-      - /sys/fs/bpf:/sys/fs/bpf
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:$$DOONA_UI_PORT/index.html"]
       interval: 30s
