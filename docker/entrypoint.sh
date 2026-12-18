@@ -69,7 +69,10 @@ fi
 dae run -c /etc/dae/config.dae &
 DAE_PID=$!
 
-nginx -g 'daemon off;' &
+# 必须经官方镜像的 docker-entrypoint.sh 启动：它会先把 /etc/nginx/templates/
+# default.conf.template 用 envsubst 渲染成实际配置（注入 DOONA_UI_PORT）。
+# 直接启动 nginx 会跳过渲染，只加载镜像自带的默认配置——/api 反代不会生效。
+/docker-entrypoint.sh nginx -g 'daemon off;' &
 NGINX_PID=$!
 
 # dae 退出（如配置校验失败）时结束 nginx，让容器随之退出以暴露故障。
