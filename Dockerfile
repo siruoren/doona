@@ -40,10 +40,15 @@ RUN wget -q -O /tmp/microsocks.tgz \
 	&& cp /tmp/microsocks-98421a21c4adc4c77c0cf3a5d650cc28ad3e0107/microsocks /usr/local/bin/
 
 FROM nginx:stable-alpine AS runtime
+# 版本戳：CI 传入提交与时间，部署后经 /build-info.txt 核对镜像来源，
+# 杜绝"哪个容器跑的是哪个版本"说不清的拼凑状态。本地构建默认 dev。
+ARG BUILD_SHA=dev
+ARG BUILD_DATE=local
 # 引擎与自带 geodata 先放到镜像内的种子目录，首次启动由 entrypoint 复制到数据根。
 COPY --from=engine /usr/local/bin/dae /usr/local/bin/dae
 COPY --from=engine /usr/local/share/dae/ /opt/doona/geodata/
 COPY --from=socks-build /usr/local/bin/microsocks /usr/local/bin/microsocks
+RUN printf 'commit=%s\ndate=%s\n' "$BUILD_SHA" "$BUILD_DATE" > /usr/share/nginx/html/build-info.txt
 COPY --from=ui-build /src/dist /usr/share/nginx/html
 COPY docker/default.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/dae-config/ /opt/doona/dae-config/

@@ -38,7 +38,7 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build (${{ matrix.platform }}, no push)
+      - name: Build (${{ matrix.platform }}, fresh, no push)
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -47,11 +47,40 @@ jobs:
           # doona:latest（compose 引用的名字），无需手工 docker tag。
           tags: doona:latest
           push: false
+          # 全新构建：不读取任何缓存，杜绝任何陈旧层混入（镜像不许拼凑）。
+          no-cache: true
+          # 版本戳写进镜像（/usr/share/nginx/html/build-info.txt），部署后可核对
+          # 镜像与提交的对应关系。
+          build-args: |
+            BUILD_SHA=${{ github.sha }}
+            BUILD_DATE=${{ github.event.head_commit.timestamp }}
           # 导出为 docker load 可用的 tar；UI 构建阶段固定在构建机平台，
           # 运行时（dae/nginx）按目标平台取对应镜像。
           outputs: type=docker,dest=${{ runner.temp }}/doona.tar
+          # gha 缓存仅保留不使用；如需提速可移除 no-cache 并恢复这两行。
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Verify image completeness (fresh-build assertions)
+        run: |
+          docker load -i "$RUNNER_TEMP/doona.tar"
+          # 用 docker create + cp 读文件断言，不在 runner 上执行目标架构代码（无需 QEMU）。
+          CID=$(docker create doona:latest)
+          trap 'docker rm -f "$CID" >/dev/null 2>&1 || true' EXIT
+          docker cp "$CID":/usr/share/nginx/html "$RUNNER_TEMP/html"
+          docker cp "$CID":/etc/nginx/conf.d/default.conf "$RUNNER_TEMP/default.conf"
+          docker cp "$CID":/usr/share/nginx/html/build-info.txt "$RUNNER_TEMP/build-info.txt"
+          # 断言 1：前端 bundle 唯一——多版本产物拼凑会立刻失败
+          COUNT=$(ls "$RUNNER_TEMP"/html/assets/index-*.js | wc -l)
+          echo "index bundles: $COUNT"
+          [ "$COUNT" -eq 1 ] || { echo "::error::前端 bundle 数量 $COUNT != 1，存在拼凑产物"; exit 1; }
+          # 断言 2：订阅解析代码在产物中（前端与 nginx 配置同版本）
+          grep -q subResolved "$RUNNER_TEMP"/html/assets/index-*.js || { echo "::error::前端缺少订阅解析代码"; exit 1; }
+          # 断言 3：/fetch 中继在 nginx 配置中
+          grep -q "location = /fetch" "$RUNNER_TEMP/default.conf" || { echo "::error::nginx 缺少 /fetch 中继"; exit 1; }
+          # 断言 4：版本戳与本次提交一致
+          grep -q "commit=${GITHUB_SHA}" "$RUNNER_TEMP/build-info.txt" || { echo "::error::版本戳与提交不匹配"; exit 1; }
+          echo "完整性断言全部通过 ✓"
 
       - name: Export image as tgz
         id: export
