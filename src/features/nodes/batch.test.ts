@@ -6,15 +6,25 @@ const t: Translator = (key, params) => translate('en', key, params);
 it('trims lines, decodes fragments and makes derived names unique', () => {
   const result = parseNodeLinks(
     '  vless://id@host#Hong%20Kong \r\n\nss://key@server:443\nvless://id@host#Hong%20Kong',
-    ['Hong Kong', 'Hong Kong-2', 'server'],
+    ['Hong-Kong', 'Hong-Kong-2', 'server'],
     t
   );
   expect(result.multiple).toBe(true);
   expect(result.rows.map(row => [row.name, row.scheme, row.error])).toEqual([
-    ['Hong Kong-3', 'vless', null],
+    ['Hong-Kong-3', 'vless', null],
     ['server-2', 'ss', null],
-    ['Hong Kong-4', 'vless', null]
+    ['Hong-Kong-4', 'vless', null]
   ]);
+});
+it('normalizes fragment names to the engine charset (letters, digits, _ . -)', () => {
+  const result = parseNodeLinks(
+    'vless://id@host#%F0%9F%87%B3%F0%9F%87%B1NL_197%7C784KB%2Fs%7CM003-260806%20%5Ba155f000cbb7%5D',
+    [],
+    t,
+    ['vless']
+  );
+  expect(result.rows[0].name).toBe('NL_197-784KB-s-M003-260806-a155f000cbb7');
+  expect(result.rows[0].error).toBeNull();
 });
 it('falls back to the host for empty or malformed fragments and reports unsupported links', () => {
   const result = parseNodeLinks('vless://id@host#%ZZ\nvless://id@host#\nwrong://host', [], t, ['vless']);
@@ -31,12 +41,11 @@ it('accepts 200 non-empty lines and rejects 201', () => {
 
 it.each(['en', 'zh-TW', 'zh-CN'] as const)('keeps full errors with short preview reasons in %s', locale => {
   const local: Translator = (key, params) => translate(locale, key, params);
-  const result = parseNodeLinks(['wrong://host', "vless://id@host#can't", `vless://host#${'a'.repeat(8192)}`, 'vless://id@host#valid'].join('\n'), [], local, [
+  const result = parseNodeLinks(['wrong://host', `vless://host#${'a'.repeat(8192)}`, 'vless://id@host#valid'].join('\n'), [], local, [
     'vless'
   ]);
   expect(result.rows.map(row => [row.errorSummary, row.error])).toEqual([
     [local('nodes.batchLinkInvalid'), local('nodes.linkInvalid')],
-    [local('nodes.batchUnquotable'), local('config.unquotable')],
     [local('nodes.batchLinkTooLong'), local('nodes.linkTooLong', {n: 8192})],
     [null, null]
   ]);

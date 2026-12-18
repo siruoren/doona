@@ -1,6 +1,17 @@
 import type {Translator} from '../../i18n';
 import {nodeFormReason, nodeLinkError} from './view';
 
+// dae 强制节点名为 1-64 个字母/数字/_/./-；片段里常见的 emoji 旗帜、竖线、
+// 空格、方括号等全部替换为 '-'，合并连续、掐头去尾、截断到 64。
+function writableName(base: string): string {
+  return base
+    .replace(/[^0-9A-Za-z._-]+/g, '-')
+    .replace(/-{2,}/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 64)
+    .replace(/-+$/g, '');
+}
+
 export function parseNodeLinks(value: string, existing: string[], t: Translator, schemes?: readonly string[] | null) {
   const links = value
     .split(/\r?\n/)
@@ -17,7 +28,7 @@ export function parseNodeLinks(value: string, existing: string[], t: Translator,
     try {
       name = decodeURIComponent(link.split('#').slice(1).join('#')).trim();
     } catch {}
-    const base = name || host || link.split(':', 1)[0];
+    const base = writableName(name) || writableName(host) || 'node';
     name = base;
     for (let suffix = 2; used.has(name); suffix++) name = `${base}-${suffix}`;
     used.add(name);
