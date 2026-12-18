@@ -66,6 +66,35 @@ if ! grep -q doona-token.js /usr/share/nginx/html/index.html; then
 	sed -i 's#</head>#<script src="./doona-token.js"></script></head>#' /usr/share/nginx/html/index.html
 fi
 
+# 订阅同步定时器：每个 ./data/subscriptions/<名字>.json 生成一行 crontab，
+# busybox crond 每分钟重扫 spool 目录，修改 interval_hours/enabled 后约一分钟生效。
+CRON_DIR=/var/lib/doona/cron
+SUBS_DIR=/var/lib/doona/subscriptions
+mkdir -p "$CRON_DIR" "$SUBS_DIR"
+: > "$CRON_DIR/doona-subs"
+_N=0
+for _F in "$SUBS_DIR"/*.json; do
+	[ -e "$_F" ] || continue
+	_NAME=$(basename "${_F%.json}")
+	[ "$(jq -r '.enabled // true' "$_F" 2>/dev/null)" = "true" ] || continue
+	_H=$(jq -r '.interval_hours // 6' "$_F" 2>/dev/null)
+	case "$_H" in ''|0) continue ;; esac
+	_N=$((_N + 1))
+	echo "$((_N * 7 % 60)) */$_H * * * /usr/local/bin/subsync.sh sync $_NAME" >> "$CRON_DIR/doona-subs"
+done
+[ -s "$CRON_DIR/doona-subs" ] && crond -b -c "$CRON_DIR" 2>/dev/null || true
+
+# 首次同步：等 API 就绪后立即拉一遍订阅，不必等首个定时点。
+if [ -s "$CRON_DIR/doona-subs" ]; then
+	(
+		sleep 15
+		for _F in "$SUBS_DIR"/*.json; do
+			[ -e "$_F" ] || continue
+			/usr/local/bin/subsync.sh sync "$(basename "${_F%.json}")" || true
+		done
+	) >/dev/null 2>&1 &
+fi
+
 # 对外 SOCKS5 入站：LAN 设备把代理指向 <设备IP>:$DOONA_SOCKS_PORT，其转发的
 # 出站流量被 dae wan 侧 eBPF 接管，按全局路由规则转发（可选用户名/密码认证，
 # 两者需同时设置）。端口设为 0 关闭。

@@ -47,11 +47,15 @@ COPY --from=socks-build /usr/local/bin/microsocks /usr/local/bin/microsocks
 COPY --from=ui-build /src/dist /usr/share/nginx/html
 COPY docker/default.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/dae-config/ /opt/doona/dae-config/
+COPY docker/subsync.sh /usr/local/bin/subsync.sh
 COPY docker/entrypoint.sh /usr/local/bin/doona-entrypoint.sh
 # 托管布局要求配置文件不得同组可写/可执行（dae 的 config_write 校验条件）。
+# jq 供订阅同步脚本（subsync.sh）解析节点列表与安全构造请求体。
 # dae 的默认路径（配置 /etc/dae、geodata /usr/local/share/dae、日志 /var/log/dae）
 # 全部指向统一数据根，一个本地目录映射即可持久化所有用户状态。
-RUN chmod +x /usr/local/bin/doona-entrypoint.sh \
+RUN apk add --no-cache jq \
+	&& chmod +x /usr/local/bin/doona-entrypoint.sh /usr/local/bin/subsync.sh \
+	&& find /opt/doona/dae-config -type f -exec chmod 0600 {} \; \
 	&& find /opt/doona/dae-config -type f -exec chmod 0600 {} \; \
 	&& mkdir -p /var/lib/doona \
 	&& ln -s /var/lib/doona/config /etc/dae \

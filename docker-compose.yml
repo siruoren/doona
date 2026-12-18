@@ -10,7 +10,12 @@
 # 所有用户状态统一映射到本地 ./data：
 #   ./data/config   dae 配置（含 api.dae 与 config.d/，首次启动自动播种）
 #   ./data/geodata  geoip/geosite（doona 界面可更新，更新随卷持久化）
-#   ./data/log      引擎日志（global.log_file 配置后写入）
+#   ./data/log      引擎日志（global.log_file 配置后写入）与订阅同步日志 subsync.log
+#   ./data/subscriptions  订阅同步：每个 <名字>.json 一个订阅，如
+#     {"url": "https://example.com/sub", "interval_hours": 6, "enabled": true}
+#     定时抓取并解析节点链接，分批（每批 50 个）经 dae API 添加；不支持/含
+#     不支持参数的条目自动丢弃参数重试或忽略；定时配置改完约一分钟生效。
+#     含异常条目的订阅建议走这里（doona 界面的「订阅」仍为 dae 原生机制）。
 services:
   doona:
     image: doona:latest
