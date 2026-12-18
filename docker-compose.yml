@@ -22,15 +22,14 @@ services:
     # 引擎加载 eBPF 需要特权；桥接网络下仅作配置与监控面板使用。
     privileged: true
     ports:
-      # 宿主端口由左侧变量调整；容器内 nginx 固定监听 80（DOONA_UI_PORT 锁定）。
-      - "${DOONA_UI_PORT:-2026}:80"
+      # 默认 2026，宿主/容器两侧跟随同一变量
+      - "${DOONA_UI_PORT:-2026}:${DOONA_UI_PORT:-2026}"
       # 原生 API 只绑定容器内回环 127.0.0.1:9527，桥接映射到它无法连通；
       # 浏览器经 nginx /api 反代访问，无需此行。
       # - 9527:9527
     environment:
-      # 容器内 nginx 监听端口：模板 envsubst 需要该变量有定义，保持 80 即可，
-      # 改宿主端口请调整上面 ports 的左侧。
-      DOONA_UI_PORT: "80"
+      # nginx 监听端口，默认 2026（镜像 ENV 同值）
+      DOONA_UI_PORT: ${DOONA_UI_PORT:-2026}
       # 后端 API token：未设置时首次启动自动生成随机值并持久化到 ./data/token，
       # 跨重启复用；设置后使用该值（可见 ASCII，不含空白与逗号）。token 写入
       # api.dae（token 模式 + config_write，自动关闭匿名访问）并自动填充到
