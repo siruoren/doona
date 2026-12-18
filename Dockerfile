@@ -45,8 +45,9 @@ RUN chmod +x /usr/local/bin/doona-entrypoint.sh \
 	&& ln -s /var/lib/doona/geodata /usr/local/share/dae \
 	&& ln -s /var/lib/doona/log /var/log/dae
 # 引擎原生 API 在容器内回环监听 9527，仅经 nginx /api 反代访问，不对外暴露。
-ENV DOONA_UI_PORT=80
-EXPOSE 80
+# Web 端口默认 2026；宿主网络模式直接绑定宿主端口，桥接模式由 compose 映射。
+ENV DOONA_UI_PORT=2026
+EXPOSE 2026
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 	CMD wget -q --spider "http://127.0.0.1:${DOONA_UI_PORT}/index.html" || exit 1
 ENTRYPOINT ["/usr/local/bin/doona-entrypoint.sh"]
