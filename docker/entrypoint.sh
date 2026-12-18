@@ -21,10 +21,15 @@ API_DAE=/etc/dae/api.dae
 TOKEN_FILE=/var/lib/doona/token
 CONFIGURED=$(sed -n "s/^[[:space:]]*secret:[[:space:]]*'\([^']*\)'.*/\1/p" "$API_DAE" | head -n 1)
 if [ -n "$DOONA_API_TOKEN" ]; then
-	# dae 要求 secret 为可见 ASCII 且不含空白与逗号；这里做最小清洗，异常则终止暴露配置错误。
-	TOKEN=$(printf '%s' "$DOONA_API_TOKEN" | tr -d ' \t')
+	# dae 要求 secret 为可见 ASCII 且不含空白与逗号。清洗手工值：去掉包裹的
+	# 引号（旧版 compose 插值不剥 ${VAR:-'x'} 的引号）、剔除空白，异常则终止暴露配置错误。
+	TOKEN=$DOONA_API_TOKEN
+	# 剥掉首尾成对的引号（旧版 compose 插值不剥 ${VAR:-'x'} 的引号）。
+	TOKEN=${TOKEN#\'}; TOKEN=${TOKEN%\'}
+	TOKEN=${TOKEN#\"}; TOKEN=${TOKEN%\"}
+	TOKEN=$(printf '%s' "$TOKEN" | tr -d ' \t')
 	case "$TOKEN" in
-	*,*) echo 'DOONA_API_TOKEN contains a comma' >&2; exit 1 ;;
+	*,*|*\'*|*\"*) echo 'DOONA_API_TOKEN contains a comma or quote' >&2; exit 1 ;;
 	esac
 	[ -n "$TOKEN" ] || { echo 'DOONA_API_TOKEN is empty' >&2; exit 1; }
 elif [ -n "$CONFIGURED" ]; then

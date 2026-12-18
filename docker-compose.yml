@@ -35,7 +35,9 @@ services:
       # api.dae（token 模式 + config_write，自动关闭匿名访问）并自动填充到
       # doona 登录页。注意：注入意味着打开页面的局域网访问者都能拿到 token，
       # 请在信任的局域网内使用。
-      DOONA_API_TOKEN: ${DOONA_API_TOKEN:-'replace-with-a-long-random-token'}
+      # 默认值不要加引号：旧版 compose 插值不剥引号，会把引号带进 token 导致
+      # dae 配置解析失败。值内不得含空白、逗号或引号。
+      DOONA_API_TOKEN: ${DOONA_API_TOKEN:-replace-with-a-long-random-token}
     volumes:
       - ./data:/var/lib/doona
       # 引擎需要宿主的 bpffs（TC eBPF 程序 pin 目录）；宿主需确保已挂载 bpffs：
