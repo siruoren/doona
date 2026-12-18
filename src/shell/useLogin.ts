@@ -1,4 +1,4 @@
-import {useEffect, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {useLang, useT, type Params, type Translator} from '../i18n';
 import type {Key} from '../i18n';
 import {docsHref} from '../features/shared/docs';
@@ -185,6 +185,17 @@ export function useLogin(profileId: string, api: string, backend: string, reject
     if (problem) setFailure({key: problem});
     else location.reload();
   };
+  // 注入 token 自动登录：首次打开无需确认弹窗直接进入（容器镜像把 token 写进
+  // doona-token.js 并注入页面）。保留手动确认表单作为回退：注入值登录被拒
+  // （failure 置位）或用户手动改过输入框时不再自动提交，避免死循环。
+  const autoTried = useRef(false);
+  useEffect(() => {
+    if (kind !== 'token' || autoTried.current || failure) return;
+    if (!token.trim() || token !== readInjectedToken()) return;
+    autoTried.current = true;
+    submitToken();
+    // submitToken 成功时整页刷新，失败时 failure 置位并展示表单。
+  }, [kind, token, failure]);
   const submitPassword = async (mode: 'setup' | 'login') => {
     const found = credentialProblems(mode, username, password, confirm);
     setProblems(found);
