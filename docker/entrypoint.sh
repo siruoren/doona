@@ -13,6 +13,54 @@ if [ ! -f /usr/local/share/dae/geoip.dat ]; then
 	cp -a /opt/doona/geodata/. /var/lib/doona/geodata/
 fi
 
+# 后端 token 管理（token 模式 + config_write，关闭匿名访问）。优先级：
+#   1. compose 环境变量 DOONA_API_TOKEN
+#   2. api.dae 中人工配置的 secret（尊重手工编辑）
+#   3. 数据目录持久化的自动生成 token（首次启动随机生成，跨重启复用）
+API_DAE=/etc/dae/api.dae
+TOKEN_FILE=/var/lib/doona/token
+CONFIGURED=$(sed -n "s/^[[:space:]]*secret:[[:space:]]*'\([^']*\)'.*/\1/p" "$API_DAE" | head -n 1)
+if [ -n "$DOONA_API_TOKEN" ]; then
+	# dae 要求 secret 为可见 ASCII 且不含空白与逗号；这里做最小清洗，异常则终止暴露配置错误。
+	TOKEN=$(printf '%s' "$DOONA_API_TOKEN" | tr -d ' \t')
+	case "$TOKEN" in
+	*,*) echo 'DOONA_API_TOKEN contains a comma' >&2; exit 1 ;;
+	esac
+	[ -n "$TOKEN" ] || { echo 'DOONA_API_TOKEN is empty' >&2; exit 1; }
+elif [ -n "$CONFIGURED" ]; then
+	TOKEN=$CONFIGURED
+elif [ -s "$TOKEN_FILE" ]; then
+	TOKEN=$(cat "$TOKEN_FILE")
+else
+	TOKEN=$(tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c 24)
+	[ -n "$TOKEN" ] || TOKEN="dae$(date +%s)"
+	(umask 077 && printf '%s\n' "$TOKEN" > "$TOKEN_FILE")
+fi
+
+# token 需要变化时改写 api.dae：写入 secret 与 config_write、移除匿名 loopback
+# （token 模式下匿名放行会绕过校验）。保留人工编辑的其他行。
+if [ "$TOKEN" != "$CONFIGURED" ]; then
+	sed -i "/^[[:space:]]*allow_anonymous_loopback:/d" "$API_DAE"
+	sed -i "/^[[:space:]]*config_write:/d" "$API_DAE"
+	if grep -q "^[[:space:]]*secret:" "$API_DAE"; then
+		sed -i "s|^[[:space:]]*secret:[[:space:]].*|    secret: '$TOKEN'|" "$API_DAE"
+	else
+		sed -i "s|^[[:space:]]*listen:[[:space:]].*|&\n    secret: '$TOKEN'|" "$API_DAE"
+	fi
+	sed -i "s|^[[:space:]]*secret:[[:space:]].*|&\n    config_write: true|" "$API_DAE"
+	# sed -i 经临时文件改名，可能丢失受限权限；托管布局要求 0600。
+	chmod 0600 "$API_DAE"
+fi
+
+# token 自动填充到 doona 登录页：生成 doona-token.js 并注入 index.html。
+# 仅限信任的局域网使用；页面访问者即可读取该 token。
+TOKEN=${TOKEN//\\/\\\\}
+TOKEN=${TOKEN//\"/\\\"}
+printf 'window.__DOONA_TOKEN__="%s";\n' "$TOKEN" > /usr/share/nginx/html/doona-token.js
+if ! grep -q doona-token.js /usr/share/nginx/html/index.html; then
+	sed -i 's#</head>#<script src="./doona-token.js"></script></head>#' /usr/share/nginx/html/index.html
+fi
+
 dae run -c /etc/dae/config.dae &
 DAE_PID=$!
 

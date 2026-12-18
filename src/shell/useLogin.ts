@@ -122,6 +122,14 @@ export function secondsLeft(until: number, now: number): number {
   return Math.max(0, Math.ceil((until - now) / 1000));
 }
 
+// A deployment may serve its own backend's token to its own page (the container image writes doona-token.js with the
+// configured secret, or a placeholder while the API allows anonymous loopback). A plain install serves no such file and
+// the field starts empty.
+function readInjectedToken(): string {
+  const injected = (globalThis as {__DOONA_TOKEN__?: unknown}).__DOONA_TOKEN__;
+  return typeof injected === 'string' ? injected.trim() : '';
+}
+
 export function useLogin(profileId: string, api: string, backend: string, rejected: boolean, missingApi: boolean) {
   const t = useT();
   const lang = useLang();
@@ -145,7 +153,7 @@ export function useLogin(profileId: string, api: string, backend: string, reject
     );
     return () => controller.abort();
   }, [api, discovery.attempt, missingApi]);
-  const [token, setToken] = useState('');
+  const [token, setToken] = useState(() => readInjectedToken());
   // The demo backend publishes its account, so its form arrives filled in and says so.
   const demo = isDemoApi(api);
   const [username, setUsername] = useState(demo ? DEMO_ACCOUNT.username : '');
