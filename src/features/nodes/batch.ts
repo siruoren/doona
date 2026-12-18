@@ -34,3 +34,26 @@ export function parseNodeLinks(value: string, existing: string[], t: Translator,
   });
   return {rows, multiple: links.length > 1, error: links.length > 200 ? t('nodes.batchLimit') : null};
 }
+
+// 订阅内容 → 节点链接列表：无 scheme 的内容按 base64（含 URL-safe 变体）尝试
+// 解码，再提取 dae 支持的代理协议链接（https 订阅地址本身不算节点，排除）。
+export function extractSubscriptionLinks(content: string): string[] {
+  let body = content.trim();
+  if (body && !body.includes('://')) {
+    try {
+      const compact = body.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+      const decoded = atob(compact + '='.repeat((4 - (compact.length % 4)) % 4));
+      const text = new TextDecoder().decode(Uint8Array.from(decoded, c => c.charCodeAt(0)));
+      if (text.includes('://')) body = text;
+    } catch {}
+  }
+  const seen = new Set<string>();
+  const links: string[] = [];
+  for (const link of body.match(/(?:vless|vmess|trojan|ss|ssr|socks[45]|tuic|juicity|hysteria2|anytls):\/\/[^\s<>"]+/g) ?? []) {
+    if (!seen.has(link)) {
+      seen.add(link);
+      links.push(link);
+    }
+  }
+  return links;
+}

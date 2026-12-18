@@ -1055,6 +1055,10 @@
     "other": "{name} added and updated, {n} nodes"
   },
   "nodes.addingBatch": "Adding {n}/{total}",
+  "nodes.subResolving": "Resolving subscription URL…",
+  "nodes.subResolved": "Resolved {n} node links from the subscription; review and submit",
+  "nodes.subNoLinks": "No node links found in the subscription",
+  "nodes.subFetchFailed": "Could not fetch the subscription (possibly blocked by CORS); use container subscription sync or paste links instead",
   "nodes.agent": "User-Agent",
   "nodes.agentDefault": "Leave empty to use the engine default.",
   "nodes.agentInvalid": "Up to 256 printable ASCII characters",

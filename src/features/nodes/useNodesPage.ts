@@ -1,4 +1,4 @@
-import {useCallback, useLayoutEffect, useMemo, useRef, useState} from 'react';
+import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {useT, useLang, formatList} from '../../i18n';
 import {getApi} from '../../api/index';
 import {
@@ -74,7 +74,7 @@ import {offered} from '../../api/capabilities';
 import {diagnosticMessage, oneLine} from '../../i18n/backend';
 import {nodesTabs} from './tabs';
 import type {SubscriptionDraft, SubscriptionFieldSet} from './SubscriptionFields';
-import {parseNodeLinks} from './batch';
+import {parseNodeLinks, extractSubscriptionLinks} from './batch';
 import {emptyNode, isProtocol, manualLink, settle, type NodeFields} from '../../dae/nodeForm';
 
 const blank: ProviderForm = {name: '', value: '', interval: '', agent: '', cache: null, route: ''};
@@ -200,6 +200,34 @@ export function useNodesPage({go, query}: PageProps) {
   const batch = parsed && parsed.multiple ? parsed : null;
   // A single link is named like a batch row: its #fragment, else its host.
   const newName = byFields ? draft.name.trim() : parsed && !batch ? (parsed.rows[0]?.name ?? '') : '';
+  // 粘贴的订阅 URL（普通 http(s)，无用户信息/片段，避免劫持带认证的 http 节点
+  // 链接）异步抓取并解析成节点链接回填输入框，后续走既有批量添加机制。
+  const subResolved = useRef(new Map<object, string>());
+  useEffect(() => {
+    if (dialog?.kind !== 'node' || byFields || submitting.current === dialog) return;
+    const url = nodeValue.trim();
+    if (!/^https?:\/\/\S+$/.test(url) || url.includes('@') || url.includes('#') || subResolved.current.get(dialog) === url) return;
+    const controller = new AbortController();
+    void (async () => {
+      subResolved.current.set(dialog, url);
+      try {
+        const response = await fetch(url, {signal: controller.signal});
+        if (!response.ok) throw new Error(String(response.status));
+        const links = extractSubscriptionLinks(await response.text());
+        if (!links.length) {
+          toast('warning', t('nodes.subNoLinks'));
+          return;
+        }
+        setHeaders(null);
+        setBatchErrors([]);
+        setForm(previous => ({...previous, value: links.join('\n')}));
+        toast('positive', t('nodes.subResolved', {n: links.length}));
+      } catch (error) {
+        if (!controller.signal.aborted) toast('warning', t('nodes.subFetchFailed'));
+      }
+    })();
+    return () => controller.abort();
+  }, [dialog, nodeValue, byFields, t, toast, setForm]);
   const sources = useMemo(() => config.data?.sources ?? [], [config.data]);
   const isComplete = useCompleteness(sources);
   const declared = useMemo(() => declaredSubscriptions(sources), [sources]);
