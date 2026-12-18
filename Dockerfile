@@ -8,7 +8,9 @@
 # 平台覆盖与 dae 官方镜像一致：amd64 / 386 / arm64 / armv7（树莓派 4B、OpenWrt）。
 ARG DAE_IMAGE=daeuniverse/dae:2.1.3
 
-FROM node:22-alpine AS ui-build
+# UI 构建固定在构建机平台运行：node:22-alpine 没有 386 变体，且产物是
+# 与平台无关的静态文件，目标平台的差异只存在于运行时（dae/nginx 二进制）。
+FROM --platform=$BUILDPLATFORM node:22-alpine AS ui-build
 WORKDIR /src
 RUN npm install -g pnpm@11.15.1
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml ./
