@@ -30,11 +30,11 @@ services:
     # ${DOONA_SOCKS_PORT}，dae 绑定宿主接口；/sys/fs/bpf 为宿主原生挂载
     # （宿主需确保已挂载 bpffs：mount | grep bpf，缺失时
     #   mount -t bpf bpffs /sys/fs/bpf）。
-    network_mode: host
+    #network_mode: host
     # 桥接网络时的端口映射（host 模式下必须删除，否则与 network_mode 冲突）：
-    # ports:
-    #   - "${DOONA_UI_PORT:-2026}:${DOONA_UI_PORT:-2026}"
-    #   - "${DOONA_SOCKS_PORT:-20170}:${DOONA_SOCKS_PORT:-20170}"
+    ports:
+      - "${DOONA_UI_PORT:-2026}:${DOONA_UI_PORT:-2026}"
+      - "${DOONA_SOCKS_PORT:-20170}:${DOONA_SOCKS_PORT:-20170}"
     environment:
       # nginx 监听端口，默认 2026（host 模式下即宿主端口；镜像 ENV 同值）
       DOONA_UI_PORT: ${DOONA_UI_PORT:-2026}
@@ -53,6 +53,7 @@ services:
       DOONA_API_TOKEN: ${DOONA_API_TOKEN:-replace-with-a-long-random-token}
     volumes:
       - ./data:/var/lib/doona
+      - /sys/fs/bpf:/sys/fs/bpf
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:$$DOONA_UI_PORT/index.html"]
       interval: 30s
