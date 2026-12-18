@@ -60,7 +60,9 @@ export function useResource<T>(
   return {...state, ...(sampled ? {data: sample as T, loading: false, error: null} : {}), refetch, fresh};
 }
 // Walks a cursor-paged list to its end. A cursor the backend no longer honours (400 for an unknown or expired
-// cursor, 410 for a gone snapshot) restarts the walk once from the head, which is what the contract asks for.
+// cursor, 410 for a gone snapshot) restarts the walk from the head, which is what the contract asks for. Two
+// restarts: a burst of generation changes (nodes syncing one by one) can replace the snapshot again while the
+// restarted walk is in flight, and one restart alone then still fails the poll.
 export async function walk<P extends {next_cursor: string | null}, T>(
   page: (cursor: string | undefined) => Promise<P>,
   take: (acc: T | undefined, p: P) => T
@@ -78,7 +80,7 @@ export async function walk<P extends {next_cursor: string | null}, T>(
     } catch (error) {
       // Only a request that carried a cursor can have had it refused; a failed head would fail the same way again.
       if (
-        attempt === 0 &&
+        attempt < 2 &&
         cursor !== undefined &&
         error instanceof ApiError &&
         (error.status === 410 || (error.status === 400 && error.code === 'invalid_request'))

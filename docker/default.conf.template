@@ -64,6 +64,17 @@ server {
 		proxy_set_header Connection "";
 	}
 
+	# 订阅自动登记：UI 解析订阅 URL 成功后 POST {"url":...}，容器内 CGI 写入
+	# 定时更新配置（每天凌晨一点）并后台同步。鉴权与 /fetch 相同走引擎校验。
+	location = /subscription-sync {
+		auth_request /_doona_auth;
+		if ($request_method != POST) { return 405; }
+		client_max_body_size 4k;
+		proxy_pass http://127.0.0.1:9528/cgi-bin/subsync-register.sh;
+		proxy_set_header Host 127.0.0.1:9528;
+		proxy_set_header Connection "";
+	}
+
 	# 带哈希的产物与字体不可变，可长缓存；index.html 与 service worker 需每次校验。
 	location /assets/ {
 		add_header Cache-Control "public, max-age=31536000, immutable";

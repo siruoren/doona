@@ -910,6 +910,7 @@
   "nodes.addingBatch": "正在添加 {n}/{total}",
   "nodes.subResolving": "正在解析订阅地址…",
   "nodes.subResolved": "已从订阅解析出 {n} 个节点链接，确认无误后提交",
+  "nodes.subAutoRegistered": "订阅已登记：正在后台导入，之后每天凌晨 1 点自动更新，可直接关闭本对话框",
   "nodes.subNoLinks": "订阅内容中未发现节点链接",
   "nodes.subFetchFailed": "订阅地址获取失败（可能被跨域限制），可改用容器订阅同步或手动粘贴链接",
   "nodes.agent": "User-Agent",

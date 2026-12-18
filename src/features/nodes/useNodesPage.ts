@@ -235,6 +235,28 @@ export function useNodesPage({go, query}: PageProps) {
           toast('warning', t('nodes.subNoLinks'));
           return;
         }
+        // 订阅 URL 自动登记：容器侧写入定时更新配置（每天凌晨一点自动更新）
+        // 并立即后台同步导入（分批 + 逐条容错），成功则无需再手动批量提交。
+        // 登记 endpoint 不存在（旧镜像）或失败时回退为原有回填手动添加流程。
+        try {
+          const regToken = currentCredential();
+          const registered = await fetch('/subscription-sync', {
+            method: 'POST',
+            signal: controller.signal,
+            headers: {
+              'Content-Type': 'application/json',
+              ...(regToken ? {Authorization: 'Bearer ' + regToken} : {})
+            },
+            body: JSON.stringify({url})
+          });
+          const result = (await registered.json().catch(() => null)) as {status?: string} | null;
+          if (registered.ok && (result?.status === 'registered' || result?.status === 'exists')) {
+            toast('positive', t('nodes.subAutoRegistered'));
+            return;
+          }
+        } catch {
+          // 网络/镜像不支持时静默回退到手动批量添加。
+        }
         setHeaders(null);
         setBatchErrors([]);
         setForm(previous => ({...previous, value: links.join('\n')}));
