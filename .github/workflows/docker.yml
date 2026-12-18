@@ -43,6 +43,9 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          # buildx 会把 tags 写进 type=docker 导出包，docker load 后直接得到
+          # doona:latest（compose 引用的名字），无需手工 docker tag。
+          tags: doona:latest
           push: false
           # 导出为 docker load 可用的 tar；UI 构建阶段固定在构建机平台，
           # 运行时（dae/nginx）按目标平台取对应镜像。
