@@ -66,6 +66,17 @@ if ! grep -q doona-token.js /usr/share/nginx/html/index.html; then
 	sed -i 's#</head>#<script src="./doona-token.js"></script></head>#' /usr/share/nginx/html/index.html
 fi
 
+# 对外 SOCKS5 入站：LAN 设备把代理指向 <设备IP>:$DOONA_SOCKS_PORT，其转发的
+# 出站流量被 dae wan 侧 eBPF 接管，按全局路由规则转发（可选用户名/密码认证，
+# 两者需同时设置）。端口设为 0 关闭。
+if [ "${DOONA_SOCKS_PORT:-20170}" != "0" ]; then
+	SOCKS_ARGS="-i 0.0.0.0 -p ${DOONA_SOCKS_PORT:-20170}"
+	[ -n "$DOONA_SOCKS_USER" ] && SOCKS_ARGS="$SOCKS_ARGS -u $DOONA_SOCKS_USER"
+	[ -n "$DOONA_SOCKS_PASS" ] && SOCKS_ARGS="$SOCKS_ARGS -P $DOONA_SOCKS_PASS"
+	microsocks $SOCKS_ARGS &
+	SOCKS_PID=$!
+fi
+
 dae run -c /etc/dae/config.dae &
 DAE_PID=$!
 
@@ -79,7 +90,7 @@ NGINX_PID=$!
 ( while kill -0 "$DAE_PID" 2>/dev/null; do sleep 5; done; kill "$NGINX_PID" 2>/dev/null ) &
 
 term() {
-	kill "$DAE_PID" "$NGINX_PID" 2>/dev/null || true
+	kill "$DAE_PID" "$NGINX_PID" "${SOCKS_PID:-}" 2>/dev/null || true
 }
 trap term INT TERM
 

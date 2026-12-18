@@ -22,14 +22,22 @@ services:
     # 引擎加载 eBPF 需要特权；桥接网络下仅作配置与监控面板使用。
     privileged: true
     ports:
-      # 默认 2026，宿主/容器两侧跟随同一变量
+      # Web 端口：默认 2026，宿主/容器两侧跟随同一变量
       - "${DOONA_UI_PORT:-2026}:${DOONA_UI_PORT:-2026}"
+      # 对外 SOCKS5 入站（类似 v2rayA 的端口设置）：LAN 设备代理指向
+      # socks5://<设备IP>:20170，流量按 dae 全局路由规则转发；0 关闭
+      - "${DOONA_SOCKS_PORT:-20170}:${DOONA_SOCKS_PORT:-20170}"
       # 原生 API 只绑定容器内回环 127.0.0.1:9527，桥接映射到它无法连通；
       # 浏览器经 nginx /api 反代访问，无需此行。
       # - 9527:9527
     environment:
       # nginx 监听端口，默认 2026（镜像 ENV 同值）
       DOONA_UI_PORT: ${DOONA_UI_PORT:-2026}
+      # SOCKS5 入站端口（0 关闭）；认证可选，USER 与 PASS 需同时设置。
+      # 无认证时请仅在可信局域网开放。
+      DOONA_SOCKS_PORT: ${DOONA_SOCKS_PORT:-20170}
+      DOONA_SOCKS_USER: ${DOONA_SOCKS_USER:-}
+      DOONA_SOCKS_PASS: ${DOONA_SOCKS_PASS:-}
       # 后端 API token：未设置时首次启动自动生成随机值并持久化到 ./data/token，
       # 跨重启复用；设置后使用该值（可见 ASCII，不含空白与逗号）。token 写入
       # api.dae（token 模式 + config_write，自动关闭匿名访问）并自动填充到

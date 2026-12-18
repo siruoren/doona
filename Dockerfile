@@ -27,10 +27,23 @@ RUN pnpm run build
 
 FROM ${DAE_IMAGE} AS engine
 
+# 对外 SOCKS5 入站：microsocks（MIT，微型 C 实现，仅几十 KB）。
+# dae 没有入站支持；此服务的出站流量由 dae 的 wan 侧 eBPF 透明接管，
+# 按全局路由规则转发（类似 v2rayA 的 socks5 端口）。源码按 commit 固定并校验。
+FROM alpine:3.22 AS socks-build
+RUN apk add --no-cache gcc musl-dev make
+RUN wget -q -O /tmp/microsocks.tgz \
+		https://codeload.github.com/rofl0r/microsocks/tar.gz/98421a21c4adc4c77c0cf3a5d650cc28ad3e0107 \
+	&& echo "ce66b1977fecfe6fb11d4b1faffc185a2fc4b98c36093fe15b72042338f59a65  /tmp/microsocks.tgz" | sha256sum -c - \
+	&& tar -xzf /tmp/microsocks.tgz -C /tmp \
+	&& make -C /tmp/microsocks-98421a21c4adc4c77c0cf3a5d650cc28ad3e0107 \
+	&& cp /tmp/microsocks-98421a21c4adc4c77c0cf3a5d650cc28ad3e0107/microsocks /usr/local/bin/
+
 FROM nginx:stable-alpine AS runtime
 # 引擎与自带 geodata 先放到镜像内的种子目录，首次启动由 entrypoint 复制到数据根。
 COPY --from=engine /usr/local/bin/dae /usr/local/bin/dae
 COPY --from=engine /usr/local/share/dae/ /opt/doona/geodata/
+COPY --from=socks-build /usr/local/bin/microsocks /usr/local/bin/microsocks
 COPY --from=ui-build /src/dist /usr/share/nginx/html
 COPY docker/default.conf.template /etc/nginx/templates/default.conf.template
 COPY docker/dae-config/ /opt/doona/dae-config/
@@ -45,9 +58,10 @@ RUN chmod +x /usr/local/bin/doona-entrypoint.sh \
 	&& ln -s /var/lib/doona/geodata /usr/local/share/dae \
 	&& ln -s /var/lib/doona/log /var/log/dae
 # 引擎原生 API 在容器内回环监听 9527，仅经 nginx /api 反代访问，不对外暴露。
-# Web 端口默认 2026；宿主网络模式直接绑定宿主端口，桥接模式由 compose 映射。
+# Web 端口默认 2026；SOCKS5 入站默认 20170（0 关闭）。
 ENV DOONA_UI_PORT=2026
-EXPOSE 2026
+ENV DOONA_SOCKS_PORT=20170
+EXPOSE 2026 20170
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
 	CMD wget -q --spider "http://127.0.0.1:${DOONA_UI_PORT}/index.html" || exit 1
 ENTRYPOINT ["/usr/local/bin/doona-entrypoint.sh"]

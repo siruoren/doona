@@ -1,5 +1,7 @@
-# 全局设置。留空使用默认值；常用项：
-#   lan_interface: auto    # 透明代理的 LAN 侧接口
-#   wan_interface: auto    # WAN 侧接口
-#   log_level: info
-global {}
+# 全局设置。wan_interface: auto 绑定容器出口接口：容器内出站流量（含 SOCKS5
+# 入站 microsocks 的转发流量、订阅拉取等）被 dae 接管，按下面的 routing 全局
+# 规则转发。宿主网络模式下 auto 探测宿主接口，同样生效。
+# 常用项：lan_interface（LAN 侧透明代理接口）、log_level。
+global {
+    wan_interface: auto
+}
