@@ -27,6 +27,9 @@ services:
       DOONA_UI_PORT: ${DOONA_UI_PORT:-2026}
     volumes:
       - ./data:/var/lib/doona
+      # 引擎需要宿主的 bpffs（TC eBPF 程序 pin 目录）；宿主需确保已挂载 bpffs：
+      # mount | grep bpf 检查，缺失时在宿主执行 mount -t bpf bpffs /sys/fs/bpf
+      - /sys/fs/bpf:/sys/fs/bpf
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider http://127.0.0.1:$$DOONA_UI_PORT/index.html"]
       interval: 30s
