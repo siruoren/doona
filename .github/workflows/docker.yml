@@ -1,7 +1,8 @@
 name: Docker
 
-# gitflow 构建验证：PR 与 dev 分支推送都会触发多平台构建（只构建、不 push、不发布），
-# dev/main/版本标签 v* 的推送同样只做构建验证。
+# gitflow 构建验证：PR 与 dev/main/标签推送都会触发。只构建、不 push、不发布；
+# 每个平台的镜像导出为 .tar.gz（docker load 可用），作为本次构建记录的
+# artifacts 供下载。
 on:
   push:
     branches: [dev, main]
@@ -16,22 +17,51 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux/amd64
+            slug: linux-amd64
+          - platform: linux/386
+            slug: linux-386
+          - platform: linux/arm64
+            slug: linux-arm64
+          - platform: linux/arm/v7
+            slug: linux-armv7
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set up QEMU (arm64 / armv7 emulation)
+      - name: Set up QEMU (arm64 / armv7 / 386 emulation)
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build (all platforms, no push)
+      - name: Build (${{ matrix.platform }}, no push)
         uses: docker/build-push-action@v6
         with:
           context: .
-          # 与 dae 官方镜像的平台一致：x86（amd64/386）、arm64（树莓派 4B 64 位、
-          # OpenWrt arm64）、armv7（树莓派 4B 32 位 / OpenWrt armv7）。
-          platforms: linux/amd64,linux/386,linux/arm64,linux/arm/v7
+          platforms: ${{ matrix.platform }}
           push: false
+          # 导出为 docker load 可用的 tar；UI 构建阶段固定在构建机平台，
+          # 运行时（dae/nginx）按目标平台取对应镜像。
+          outputs: type=docker,dest=${{ runner.temp }}/doona.tar
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Export image as tgz
+        id: export
+        run: |
+          NAME="doona-${GITHUB_SHA::7}-${{ matrix.slug }}.tar.gz"
+          gzip -9 "$RUNNER_TEMP/doona.tar"
+          mv "$RUNNER_TEMP/doona.tar.gz" "$NAME"
+          echo "name=$NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: doona-image-${{ matrix.slug }}
+          path: ${{ steps.export.outputs.name }}
+          retention-days: 30
+          if-no-files-found: error
