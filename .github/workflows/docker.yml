@@ -74,24 +74,28 @@ jobs:
           # 运行时渲染，所以中继断言查模板文件本身。
           docker cp "$CID":/etc/nginx/templates/default.conf.template "$RUNNER_TEMP/default.conf"
           docker cp "$CID":/usr/share/nginx/html/build-info.txt "$RUNNER_TEMP/build-info.txt"
-          # 诊断：列出全部入口候选与标记分布（订阅解析代码在懒加载 chunk 里，
+          # 诊断：列出全部入口候选与标记分布（订阅提示代码在懒加载 chunk 里，
           # 不一定在入口 bundle，所以要查整个 assets 目录）
           for f in "$RUNNER_TEMP"/html/assets/*.js; do
-            M=$(grep -c subResolved "$f" || true); R=$(grep -c 'X-Doona-Fetch-Url' "$f" || true)
-            [ "$M" != "0" -o "$R" != "0" ] && echo "$(basename "$f"): subResolved=$M relayHeader=$R"
+            M=$(grep -c subUseSubPage "$f" || true)
+            [ "$M" != "0" ] && echo "$(basename "$f"): subUseSubPage=$M"
           done
           # 断言 1：index.html 引用的入口 bundle 存在
           MAIN=$(grep -oE 'assets/index-[^"]+\.js' "$RUNNER_TEMP/html/index.html" | head -1)
           echo "served entry: $MAIN"
           [ -n "$MAIN" ] || { echo "::error::index.html 未引用任何入口 bundle"; exit 1; }
           [ -f "$RUNNER_TEMP/html/$MAIN" ] || { echo "::error::入口 bundle $MAIN 不存在"; exit 1; }
-          # 断言 2：订阅解析代码与中继回退在某个产物 chunk 中（懒加载页面）。
-          # 中继标记用请求头名：前端与 nginx 模板都以 X-Doona-Fetch-Url 传递目标。
-          grep -rq subResolved "$RUNNER_TEMP/html/assets/" || { echo "::error::产物缺少订阅解析代码"; exit 1; }
-          grep -rq 'X-Doona-Fetch-Url' "$RUNNER_TEMP/html/assets/" || { echo "::error::产物缺少 /fetch 中继回退"; exit 1; }
-          # 断言 3：/fetch 中继在 nginx 配置中
+          # 断言 2：订阅流程标记在产物中。节点页粘贴 URL 指向 /sub（subUseSubPage
+          # 提示键在懒加载 chunk）；/sub 订阅管理页与列表接口标记在静态页 sub.html。
+          grep -rq subUseSubPage "$RUNNER_TEMP/html/assets/" || { echo "::error::产物缺少订阅页跳转提示"; exit 1; }
+          [ -f "$RUNNER_TEMP/html/sub.html" ] || { echo "::error::产物缺少 sub.html 订阅管理页"; exit 1; }
+          grep -q 'subscription-list' "$RUNNER_TEMP/html/sub.html" || { echo "::error::sub.html 缺少订阅列表接口调用"; exit 1; }
+          # 断言 3：/fetch 中继与订阅 CGI 端点在 nginx 模板中（/fetch 现为调试
+          # 便利保留；订阅登记/列表/删除/终止经 9528 回环 CGI）。
           grep -q "location = /fetch" "$RUNNER_TEMP/default.conf" || { echo "::error::nginx 缺少 /fetch 中继"; exit 1; }
-          grep -q 'X-Doona-Fetch-Url' "$RUNNER_TEMP/default.conf" || { echo "::error::nginx 中继未使用请求头传参"; exit 1; }
+          for EP in /subscription-sync /subscription-list /subscription-delete /subscription-stop; do
+            grep -q "location = $EP" "$RUNNER_TEMP/default.conf" || { echo "::error::nginx 缺少 $EP 端点"; exit 1; }
+          done
           # 断言 4：版本戳与本次提交一致
           grep -q "commit=${GITHUB_SHA}" "$RUNNER_TEMP/build-info.txt" || { echo "::error::版本戳与提交不匹配"; exit 1; }
           echo "完整性断言全部通过 ✓"
