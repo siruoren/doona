@@ -1058,6 +1058,7 @@
   "nodes.subResolving": "Resolving subscription URL…",
   "nodes.subResolved": "Resolved {n} node links from the subscription; review and submit",
   "nodes.subAutoRegistered": "Subscription registered: imports in the background now and auto-updates daily at 01:00; you can close this dialog",
+  "nodes.subUseSubPage": "Subscription URL detected: parsing and bulk import now live on the subscription page (opened in a new tab) — no per-link adding here",
   "nodes.subNoLinks": "No node links found in the subscription",
   "nodes.subFetchFailed": "Could not fetch the subscription (possibly blocked by CORS); use container subscription sync or paste links instead",
   "nodes.agent": "User-Agent",

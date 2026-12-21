@@ -76,9 +76,9 @@ server {
 	}
 
 	# /sub 页面与订阅条目管理：列出/删除定时更新配置里的 URL 订阅条目。
-	# 页面读取 doona-token.js 注入的令牌调用管理端点，鉴权与 /fetch 相同。
+	# 页面本身公开（与 index.html 一致，浏览器导航无法带 Authorization 头），
+	# 数据操作端点单独鉴权，页面 JS 读取 doona-token.js 注入的令牌调用。
 	location = /sub {
-		auth_request /_doona_auth;
 		try_files /sub.html =404;
 		add_header Cache-Control "no-cache";
 	}
@@ -93,6 +93,14 @@ server {
 		if ($request_method != POST) { return 405; }
 		client_max_body_size 4k;
 		proxy_pass http://127.0.0.1:9528/cgi-bin/sub-delete.sh;
+		proxy_set_header Host 127.0.0.1:9528;
+		proxy_set_header Connection "";
+	}
+	location = /subscription-stop {
+		auth_request /_doona_auth;
+		if ($request_method != POST) { return 405; }
+		client_max_body_size 4k;
+		proxy_pass http://127.0.0.1:9528/cgi-bin/sub-stop.sh;
 		proxy_set_header Host 127.0.0.1:9528;
 		proxy_set_header Connection "";
 	}

@@ -1,6 +1,6 @@
 import {useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState} from 'react';
 import {useT, useLang, formatList} from '../../i18n';
-import {getApi, currentCredential} from '../../api/index';
+import {getApi} from '../../api/index';
 import {
   readConfigFresh,
   useCapabilities,
@@ -74,7 +74,7 @@ import {offered} from '../../api/capabilities';
 import {diagnosticMessage, oneLine} from '../../i18n/backend';
 import {nodesTabs} from './tabs';
 import type {SubscriptionDraft, SubscriptionFieldSet} from './SubscriptionFields';
-import {parseNodeLinks, extractSubscriptionLinks} from './batch';
+import {parseNodeLinks} from './batch';
 import {emptyNode, isProtocol, manualLink, settle, type NodeFields} from '../../dae/nodeForm';
 
 const blank: ProviderForm = {name: '', value: '', interval: '', agent: '', cache: null, route: ''};
@@ -207,66 +207,12 @@ export function useNodesPage({go, query}: PageProps) {
     if (dialog?.kind !== 'node' || byFields || submitting.current === dialog) return;
     const url = nodeValue.trim();
     if (!/^https?:\/\/\S+$/.test(url) || url.includes('@') || url.includes('#') || subResolved.current.get(dialog) === url) return;
-    const controller = new AbortController();
-    void (async () => {
-      subResolved.current.set(dialog, url);
-      // 订阅 URL 优先登记：容器侧先写入定时更新配置（crontab 配置源，每天凌晨
-      // 一点自动更新），由 provider 同步整包导入（一次激活带入全部节点）。
-      // 登记成功即完成添加，无需回填手动批量提交。
-      try {
-        const regToken = currentCredential();
-        const registered = await fetch('/subscription-sync', {
-          method: 'POST',
-          signal: controller.signal,
-          headers: {
-            'Content-Type': 'application/json',
-            ...(regToken ? {Authorization: 'Bearer ' + regToken} : {})
-          },
-          body: JSON.stringify({url})
-        });
-        const result = (await registered.json().catch(() => null)) as {status?: string} | null;
-        if (registered.ok && (result?.status === 'registered' || result?.status === 'exists')) {
-          toast('positive', t('nodes.subAutoRegistered'));
-          return;
-        }
-      } catch {
-        // 登记端点不可用（旧镜像或网络问题）时回退为抓取解析回填的旧流程。
-      }
-      try {
-        let response: Response;
-        try {
-          // 先直连（订阅服务带 CORS 头时最直接）；被浏览器拦截（普遍如此）再走同源 /fetch 中继。
-          response = await fetch(url, {signal: controller.signal});
-          if (!response.ok) throw new Error(String(response.status));
-        } catch (directError) {
-          if (controller.signal.aborted) return;
-          const token = currentCredential();
-          // URL 经请求头原样传递：查询参数会被 nginx 的 $arg_ 保持百分号编码，
-          // 触发 /fetch 的 scheme 校验 403；头字段值无编码歧义。
-          response = await fetch('/fetch', {
-            signal: controller.signal,
-            headers: {
-              'X-Doona-Fetch-Url': url,
-              ...(token ? {Authorization: 'Bearer ' + token} : {})
-            }
-          });
-          if (!response.ok) throw new Error(String(response.status));
-        }
-        const links = extractSubscriptionLinks(await response.text());
-        if (!links.length) {
-          toast('warning', t('nodes.subNoLinks'));
-          return;
-        }
-        setHeaders(null);
-        setBatchErrors([]);
-        setForm(previous => ({...previous, value: links.join('\n')}));
-        toast('positive', t('nodes.subResolved', {n: links.length}));
-      } catch (error) {
-        if (!controller.signal.aborted) toast('warning', t('nodes.subFetchFailed'));
-      }
-    })();
-    return () => controller.abort();
-  }, [dialog, nodeValue, byFields, t, toast, setForm]);
+    subResolved.current.set(dialog, url);
+    // 订阅 URL 的解析与导入已移至 /sub 订阅管理页（登记定时更新 + provider
+    // 整包一次激活导入）；节点对话框不再抓取解析回填，避免逐条手动添加。
+    toast('positive', t('nodes.subUseSubPage'));
+    window.open('/sub', '_blank');
+  }, [dialog, nodeValue, byFields, t, toast]);
   const sources = useMemo(() => config.data?.sources ?? [], [config.data]);
   const isComplete = useCompleteness(sources);
   const declared = useMemo(() => declaredSubscriptions(sources), [sources]);

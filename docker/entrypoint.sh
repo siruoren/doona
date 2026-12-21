@@ -82,9 +82,14 @@ mkdir -p "$CRON_DIR" "$SUBS_DIR"
 [ -s "$CRON_DIR/doona-subs" ] && crond -b -c "$CRON_DIR" 2>/dev/null || true
 
 # 订阅登记 CGI：busybox httpd 只绑容器内回环 9528，经 nginx /subscription-sync
-# 反代（auth_request 鉴权）访问，外部无法直达。
-httpd -f -p 127.0.0.1:9528 -h /www >/dev/null 2>&1 &
-HTTPD_PID=$!
+# 反代（auth_request 鉴权）访问，外部无法直达。httpd 在 Alpine 的 busybox-extras
+# 包里，缺失则明确记录（订阅登记/列表/删除全部依赖它）。
+if command -v httpd >/dev/null 2>&1; then
+	httpd -f -p 127.0.0.1:9528 -h /www >/dev/null 2>&1 &
+	HTTPD_PID=$!
+else
+	echo "[$(date '+%Y-%m-%d %H:%M:%S')] httpd unavailable (busybox-extras missing), subscription CGI disabled" >> /var/lib/doona/log/subsync.log
+fi
 
 # 首次同步：等 API 就绪后立即拉一遍订阅，不必等首个定时点。
 if [ -s "$CRON_DIR/doona-subs" ]; then

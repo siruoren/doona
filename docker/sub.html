@@ -8,9 +8,18 @@
 <style>
 	:root { color-scheme: dark; }
 	body { margin: 0; background: #14161a; color: #e7e9ee; font: 14px/1.5 system-ui, sans-serif; }
-	main { max-width: 860px; margin: 0 auto; padding: 24px 16px 48px; }
-	h1 { font-size: 18px; margin: 0 0 4px; }
-	p.tip { margin: 0 0 16px; color: #9aa1ac; font-size: 13px; }
+	main { max-width: 960px; margin: 0 auto; padding: 24px 16px 48px; }
+	header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+	h1 { font-size: 18px; margin: 0; }
+	p.tip { margin: 4px 0 16px; color: #9aa1ac; font-size: 13px; }
+	.back { color: #6ea8ff; text-decoration: none; font-size: 13px; }
+	button { border: 0; border-radius: 6px; padding: 6px 14px; cursor: pointer; font-size: 13px; }
+	.primary { background: #2b4a75; color: #cfe3ff; }
+	.primary:hover { background: #33588c; }
+	.del { background: #3d2226; color: #ff8f96; }
+	.del:hover { background: #4d282d; }
+	.stop { background: #3a3220; color: #ffd27f; margin-right: 6px; }
+	.stop:hover { background: #4a4028; }
 	table { width: 100%; border-collapse: collapse; background: #1b1e24; border-radius: 10px; overflow: hidden; }
 	th, td { padding: 10px 12px; text-align: left; border-bottom: 1px solid #262a31; vertical-align: top; }
 	th { color: #9aa1ac; font-weight: 600; font-size: 12px; background: #20242b; }
@@ -19,60 +28,156 @@
 	.badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; }
 	.on { background: #1d3324; color: #7fd39a; }
 	.off { background: #3a2a1d; color: #e0a06a; }
-	button { border: 0; border-radius: 6px; padding: 5px 12px; cursor: pointer; font-size: 13px; }
-	.del { background: #3d2226; color: #ff8f96; }
-	.del:hover { background: #4d282d; }
+	.stat { white-space: nowrap; font-variant-numeric: tabular-nums; }
 	.empty { padding: 28px; text-align: center; color: #9aa1ac; }
-	.back { color: #6ea8ff; text-decoration: none; font-size: 13px; }
 	#msg { margin-left: 12px; font-size: 13px; color: #9aa1ac; }
+	#mask { position: fixed; inset: 0; background: rgba(0,0,0,.55); display: none; align-items: center; justify-content: center; }
+	#mask.show { display: flex; }
+	#dialog { width: min(480px, 92vw); background: #1b1e24; border: 1px solid #2c313a; border-radius: 12px; padding: 18px; }
+	#dialog h2 { margin: 0 0 14px; font-size: 16px; }
+	#dialog label { display: block; margin: 10px 0 4px; color: #9aa1ac; font-size: 13px; }
+	#dialog input, #dialog select { width: 100%; box-sizing: border-box; background: #12141a; color: #e7e9ee; border: 1px solid #2c313a; border-radius: 6px; padding: 8px 10px; font-size: 14px; }
+	#dialog .row { display: flex; gap: 10px; }
+	#dialog .foot { display: flex; justify-content: flex-end; gap: 10px; margin-top: 16px; }
+	.cancel { background: #262b33; color: #c9d1dc; }
 </style>
 </head>
 <body>
 <main>
-	<h1>定时更新订阅</h1>
-	<p class="tip">URL 订阅条目按计划自动更新（整包导入，消失节点自动清除）。<a class="back" href="./">返回 doona</a><span id="msg"></span></p>
+	<header>
+		<h1>定时更新订阅</h1>
+		<button class="primary" id="add">＋ 添加订阅</button>
+	</header>
+	<p class="tip">粘贴订阅 URL 自动解析导入（整包一次添加，消失节点自动清除）。<a class="back" href="./">返回 doona</a><span id="msg"></span></p>
 	<table id="tb" hidden>
-		<thead><tr><th>名称</th><th>订阅地址</th><th>更新计划</th><th>状态</th><th></th></tr></thead>
+		<thead><tr><th>名称</th><th>订阅地址</th><th>更新计划</th><th>节点</th><th>状态</th><th></th></tr></thead>
 		<tbody id="rows"></tbody>
 	</table>
-	<div id="empty" class="empty" hidden>暂无订阅条目。在 doona 节点页粘贴订阅地址即可自动登记。</div>
+	<div id="empty" class="empty">暂无订阅条目。点击右上角"添加订阅"，粘贴订阅地址即可自动解析导入。</div>
 </main>
+<div id="mask">
+	<div id="dialog">
+		<h2>添加订阅</h2>
+		<label for="f-url">订阅地址</label>
+		<input id="f-url" type="url" placeholder="https://example.com/sub" autofocus>
+		<label for="f-mode">定时更新</label>
+		<div class="row">
+			<select id="f-mode">
+				<option value="daily">每天固定时刻</option>
+				<option value="interval">每隔 N 小时</option>
+				<option value="off">停用自动更新</option>
+			</select>
+			<input id="f-hour" type="number" min="1" max="23" value="1" title="每天几点">
+			<input id="f-every" type="number" min="1" max="168" value="6" title="每几小时" hidden>
+		</div>
+		<div class="foot">
+			<button class="cancel" id="cancel">取消</button>
+			<button class="primary" id="save">添加并导入</button>
+		</div>
+	</div>
+</div>
 <script>
 	const TOKEN = window.__DOONA_TOKEN__ || '';
 	const auth = TOKEN ? {Authorization: 'Bearer ' + TOKEN} : {};
 	const $ = id => document.getElementById(id);
 	const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-	const schedule = e => e.daily_hour !== undefined && e.daily_hour !== null ? '每天 ' + String(e.daily_hour).padStart(2, '0') + ':00' : '每 ' + (e.interval_hours ?? 6) + ' 小时';
+	const schedule = e => e.daily_hour !== undefined && e.daily_hour !== null
+		? '每天 ' + String(e.daily_hour).padStart(2, '0') + ':00'
+		: '每 ' + (e.interval_hours ?? 6) + ' 小时';
 	async function load() {
 		let items = [];
 		try {
 			const r = await fetch('/subscription-list', {headers: auth, cache: 'no-store'});
+			if (!r.ok) { $('msg').textContent = '加载失败（HTTP ' + r.status + '）'; return; }
 			items = await r.json();
-		} catch { $('msg').textContent = '加载失败，请刷新重试'; return; }
+		} catch (e) { $('msg').textContent = '加载失败（' + (e && e.message ? e.message : '网络错误') + '），请刷新重试'; return; }
+		$('msg').textContent = '';
 		$('tb').hidden = !items.length;
 		$('empty').hidden = !!items.length;
 		$('rows').innerHTML = items.map(e =>
 			'<tr><td>' + esc(e.name) + '</td><td><code class="url">' + esc(e.url) + '</code></td><td>' + esc(schedule(e)) +
-			'</td><td><span class="badge ' + (e.enabled ? 'on">启用' : 'off">停用') + '</span></td>' +
-			'<td><button class="del" data-name="' + esc(e.name) + '">删除</button></td></tr>'
+			'</td><td class="stat">' + (e.node_count ?? 0) + ' 个节点，可访问 ' + (e.alive_count ?? 0) + ' 个</td>' +
+			'<td><span class="badge ' + (e.running ? 'off">导入中' : e.enabled ? 'on">启用' : 'off">停用') + '</span></td>' +
+			'<td>' + (e.running ? '<button class="stop" data-name="' + esc(e.name) + '">终止</button>' : '') +
+			'<button class="del" data-name="' + esc(e.name) + '">删除</button></td></tr>'
 		).join('');
 	}
 	document.addEventListener('click', async event => {
-		const btn = event.target.closest('button.del');
-		if (!btn) return;
-		const name = btn.dataset.name;
-		btn.disabled = true;
+		const stop = event.target.closest('button.stop');
+		if (stop) {
+			const name = stop.dataset.name;
+			stop.disabled = true;
+			try {
+				const r = await fetch('/subscription-stop', {
+					method: 'POST',
+					headers: {...auth, 'Content-Type': 'application/json'},
+					body: JSON.stringify({name})
+				});
+				const result = await r.json().catch(() => ({}));
+				$('msg').textContent = result.status === 'stopped'
+					? '已终止 ' + name + ' 的后台导入/更新（下个计划点仍会照常更新）'
+					: '终止失败（' + (result.status || r.status) + '）';
+			} catch { $('msg').textContent = '终止失败，请重试'; }
+			load();
+			return;
+		}
+		const del = event.target.closest('button.del');
+		if (del) {
+			const name = del.dataset.name;
+			del.disabled = true;
+			try {
+				const r = await fetch('/subscription-delete', {
+					method: 'POST',
+					headers: {...auth, 'Content-Type': 'application/json'},
+					body: JSON.stringify({name})
+				});
+				const result = await r.json().catch(() => ({}));
+				$('msg').textContent = result.status === 'deleted' && result.provider === 'removed'
+					? '已删除 ' + name + '（节点已整包移除）'
+					: result.status === 'deleted' ? '已删除 ' + name + '（provider 移除失败：' + result.provider + '）'
+					: '删除失败（' + (result.status || r.status) + '）';
+			} catch { $('msg').textContent = '删除失败，请重试'; }
+			load();
+			return;
+		}
+		if (event.target.closest('#add')) { $('mask').classList.add('show'); $('f-url').focus(); return; }
+		if (event.target.closest('#cancel')) { $('mask').classList.remove('show'); return; }
+		if (event.target.closest('#save')) save();
+	});
+	$('f-mode').addEventListener('change', () => {
+		const m = $('f-mode').value;
+		$('f-hour').hidden = m !== 'daily';
+		$('f-every').hidden = m !== 'interval';
+	});
+	async function save() {
+		const url = $('f-url').value.trim();
+		if (!/^https?:\/\/\S+$/.test(url)) { $('msg').textContent = '请输入 http(s) 订阅地址'; return; }
+		const body = {url};
+		const m = $('f-mode').value;
+		if (m === 'daily') body.daily_hour = Math.min(23, Math.max(1, Number($('f-hour').value) || 1));
+		else if (m === 'interval') body.interval_hours = Math.min(168, Math.max(1, Number($('f-every').value) || 6));
+		else body.enabled = false;
+		$('save').disabled = true;
 		try {
-			const r = await fetch('/subscription-delete', {
+			const r = await fetch('/subscription-sync', {
 				method: 'POST',
 				headers: {...auth, 'Content-Type': 'application/json'},
-				body: JSON.stringify({name})
+				body: JSON.stringify(body)
 			});
 			const result = await r.json().catch(() => ({}));
-			$('msg').textContent = result.status === 'deleted' ? '已删除 ' + name : '删除失败（' + (result.status || r.status) + '）';
-		} catch { $('msg').textContent = '删除失败，请重试'; }
-		load();
-	});
+			if (r.ok && (result.status === 'registered' || result.status === 'exists')) {
+				$('msg').textContent = result.status === 'registered'
+					? '已登记并开始后台导入：' + result.name
+					: '该订阅已存在：' + result.name;
+				$('mask').classList.remove('show');
+				$('f-url').value = '';
+				setTimeout(load, 1500);
+			} else {
+				$('msg').textContent = '添加失败（' + (result.message || result.status || r.status) + '）';
+			}
+		} catch (e) { $('msg').textContent = '添加失败（网络错误）'; }
+		$('save').disabled = false;
+	}
 	load();
 </script>
 </body>

@@ -60,15 +60,18 @@ COPY docker/geo-refresh.sh /usr/local/bin/geo-refresh.sh
 COPY docker/subsync-register.sh /www/cgi-bin/subsync-register.sh
 COPY docker/sub-list.sh /www/cgi-bin/sub-list.sh
 COPY docker/sub-delete.sh /www/cgi-bin/sub-delete.sh
+COPY docker/sub-stop.sh /www/cgi-bin/sub-stop.sh
 # /sub 订阅管理页：列出与删除定时更新条目。
 COPY docker/sub.html /usr/share/nginx/html/sub.html
 COPY docker/entrypoint.sh /usr/local/bin/doona-entrypoint.sh
 # 托管布局要求配置文件不得同组可写/可执行（dae 的 config_write 校验条件）。
 # jq 供订阅同步脚本（subsync.sh）解析节点列表与安全构造请求体。
+# busybox-extras 提供 httpd（Alpine 的 busybox 基础包不含它），订阅登记/列表/
+# 删除 CGI 依赖其 9528 回环监听；缺失时 httpd 静默失败，登记功能整体失效。
 # dae 的默认路径（配置 /etc/dae、geodata /usr/local/share/dae、日志 /var/log/dae）
 # 全部指向统一数据根，一个本地目录映射即可持久化所有用户状态。
-RUN apk add --no-cache jq \
-	&& chmod +x /usr/local/bin/doona-entrypoint.sh /usr/local/bin/subsync.sh /usr/local/bin/subcron-gen.sh /usr/local/bin/group-refresh.sh /usr/local/bin/geo-refresh.sh /www/cgi-bin/subsync-register.sh /www/cgi-bin/sub-list.sh /www/cgi-bin/sub-delete.sh \
+RUN apk add --no-cache jq busybox-extras \
+	&& chmod +x /usr/local/bin/doona-entrypoint.sh /usr/local/bin/subsync.sh /usr/local/bin/subcron-gen.sh /usr/local/bin/group-refresh.sh /usr/local/bin/geo-refresh.sh /www/cgi-bin/subsync-register.sh /www/cgi-bin/sub-list.sh /www/cgi-bin/sub-delete.sh /www/cgi-bin/sub-stop.sh \
 	&& find /opt/doona/dae-config -type f -exec chmod 0600 {} \; \
 	&& find /opt/doona/dae-config -type f -exec chmod 0600 {} \; \
 	&& mkdir -p /var/lib/doona \
