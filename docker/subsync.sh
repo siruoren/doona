@@ -174,6 +174,9 @@ case "$1" in
 sync)
 	TOKEN=$(bearer)
 	[ -n "$TOKEN" ] || { log "no api token"; exit 1; }
+	# 清掉登记时的延迟任务 PID 文件：同步进程本身已启动，运行状态改由
+	# pgrep 判断；残留的 PID 文件会让 /sub 页面误报“导入中”。
+	rm -f "/var/lib/doona/state/subsync-$2.pid" 2>/dev/null || true
 	sync "$2"
 	;;
 *)
