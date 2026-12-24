@@ -3,6 +3,7 @@ import type {
   ConfigRevision,
   ConfigRevisionDetail,
   ConfigRevisionList,
+  ConfigSection,
   Version,
   Capabilities,
   Runtime,
@@ -11,6 +12,9 @@ import type {
   TrafficHistoryQuery,
   MemoryHistory,
   MemoryHistoryQuery,
+  HonkDnsStats,
+  HonkDnsUpstreams,
+  HonkNodeLinkPreview,
   HonkUsage,
   HonkUsageQuery,
   Datapath,
@@ -20,6 +24,7 @@ import type {
   NodeQuery,
   Group,
   GroupConfigDocument,
+  GroupCreate,
   GroupSummary,
   GroupSelectionRequest,
   GroupOverrideCleared,
@@ -50,6 +55,7 @@ import type {
   ProviderQuery,
   Provider,
   Node,
+  NodeDetail,
   ProviderCreate,
   NodeCreate,
   GeoData,
@@ -60,10 +66,9 @@ import type {
   ConfigValidationRequest,
   ConfigValidationResult
 } from './model';
-import type {HonkRuntimeMode, HonkRuntimeModeWrite, RoutingTraceRequest, RoutingTraceResponse} from './model';
+import type {HonkExitIpRequest, HonkExitIpResult, HonkRuntimeMode, HonkRuntimeModeWrite, RoutingTraceRequest, RoutingTraceResponse} from './model';
 import type {components} from './types';
 import type {EngineConfig} from './engines';
-import type {ExitIpRequest, ExitIpResult} from './embedv2';
 
 export interface Api {
   // The engine's configuration extension, through the routes `config` names.
@@ -72,7 +77,8 @@ export interface Api {
   configRevisions(config: EngineConfig, signal?: AbortSignal): Promise<ConfigRevisionList>;
   configRevision(config: EngineConfig, revision: number, signal?: AbortSignal): Promise<ConfigRevisionDetail>;
   renameConfigRevision(config: EngineConfig, revision: number, name: string | null, signal?: AbortSignal): Promise<ConfigRevision>;
-  activateConfigRevision(config: EngineConfig, revision: number, signal?: AbortSignal): Promise<OperationAccepted>;
+  // Refused with 412 when `head` is given and is no longer the active revision; a honk that predates the check ignores it.
+  activateConfigRevision(config: EngineConfig, revision: number, signal?: AbortSignal, head?: number | null): Promise<OperationAccepted>;
   discovery(signal?: AbortSignal): Promise<components['schemas']['Discovery']>;
   version(signal?: AbortSignal): Promise<Version>;
   capabilities(signal?: AbortSignal): Promise<Capabilities>;
@@ -84,16 +90,25 @@ export interface Api {
   memoryHistory(query?: MemoryHistoryQuery, signal?: AbortSignal): Promise<MemoryHistory>;
   usage(query: HonkUsageQuery, signal?: AbortSignal): Promise<HonkUsage>;
   /** embed-v2: the public address a node's or a group's TCP traffic leaves by; temporary until the contract carries it. */
-  exitIp(request: ExitIpRequest, signal?: AbortSignal): Promise<ExitIpResult>;
+  exitIp(request: HonkExitIpRequest, signal?: AbortSignal): Promise<HonkExitIpResult>;
+  /** embed-v2: which lines of pasted share links would import and which are skipped, without importing or connecting. */
+  previewNodeLinks(text: string, signal?: AbortSignal): Promise<HonkNodeLinkPreview>;
+  nodeShareLink(id: string, signal?: AbortSignal): Promise<{link: string}>;
+  /** embed-v2: the DNS event counters since the API instance started. */
+  dnsStats(signal?: AbortSignal): Promise<HonkDnsStats>;
+  /** embed-v2: the DNS upstreams in effect, in name order. */
+  dnsUpstreams(signal?: AbortSignal): Promise<HonkDnsUpstreams>;
   datapath(detail?: DatapathDetail, signal?: AbortSignal): Promise<Datapath>;
   runtimeMemory(signal?: AbortSignal): Promise<RuntimeMemory>;
   nodes(query?: NodeQuery, signal?: AbortSignal): Promise<NodeList>;
-  node(id: string, signal?: AbortSignal): Promise<Node>;
+  node(id: string, signal?: AbortSignal): Promise<NodeDetail>;
   groups(signal?: AbortSignal): Promise<GroupSummary[]>;
   group(id: string, signal?: AbortSignal): Promise<Group>;
   selectGroup(groupId: string, selection: GroupSelectionRequest, signal?: AbortSignal): Promise<GroupSelectionResult>;
   clearGroupOverride(groupId: string, network: GroupSelectionRequest['network'], signal?: AbortSignal): Promise<GroupOverrideCleared>;
   patchGroup(groupId: string, ops: JsonPatch, ifMatch: string, signal?: AbortSignal): Promise<GroupConfigDocument | OperationAccepted>;
+  /** Creates a group in the main source from direct member ids; answers once it is active. */
+  createGroup(request: GroupCreate, signal?: AbortSignal): Promise<Group>;
   startProbe(request: ProbeRequest, signal?: AbortSignal): Promise<OperationAccepted>;
   connections(query?: ConnectionQuery, signal?: AbortSignal): Promise<ConnectionList>;
   flows(query?: FlowQuery, signal?: AbortSignal): Promise<FlowList>;
@@ -128,6 +143,8 @@ export interface Api {
   config(signal?: AbortSignal): Promise<EffectiveConfig>;
   validateConfig(request: ConfigValidationRequest, signal?: AbortSignal): Promise<ConfigValidationResult>;
   replaceConfigSource(sourceId: string, content: string, ifMatch: string, signal?: AbortSignal): Promise<OperationAccepted>;
+  /** Replaces one top-level section of a source, also where a listener secret keeps the source itself read-only. */
+  replaceConfigSection(sourceId: string, section: ConfigSection, content: string, ifMatch: string, signal?: AbortSignal): Promise<OperationAccepted>;
   /** A new source file at a path relative to the main source's directory that an include pattern matches. */
   createConfigSource(path: string, content: string, signal?: AbortSignal): Promise<OperationAccepted>;
   patchRuntimeSettings(patch: RuntimeSettingsPatch, signal?: AbortSignal): Promise<RuntimeSettings>;

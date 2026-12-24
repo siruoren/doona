@@ -1,10 +1,9 @@
 import {InternationalizationProvider} from '@astryxdesign/core/i18n';
-import {Layout, LayoutContent, LayoutHeader, VStack} from '@astryxdesign/core/Layout';
 import astryxZhCN from '@astryxdesign/core/locales/zh-CN.generated.js';
 import astryxZhTW from '@astryxdesign/core/locales/zh-TW.generated.js';
 import {Button} from '@astryxdesign/core/Button';
 import {EmptyState} from '@astryxdesign/core/EmptyState';
-import {Heading, Text} from '@astryxdesign/core/Text';
+import {Text} from '@astryxdesign/core/Text';
 import {Theme} from '@astryxdesign/core/theme';
 import {Activity, lazy, memo, startTransition, Suspense, useContext, useEffect, useMemo, useState} from 'react';
 import type {Connection} from './api';
@@ -21,7 +20,6 @@ import {EditDialog} from './ui/EditDialog';
 import {PageFrame} from './ui/PageFrame';
 import {browserLocale, isTyping, shortcuts} from './ui/shortcuts';
 import {ToastViewport} from './ui/ToastViewport';
-import {usePageMotion} from './ui/usePageMotion';
 const Demo = import.meta.env.VITE_LITE_DEMO === '1' ? lazy(() => import('./Demo')) : null;
 const Groups = lazy(() => pageChunks.groups().then(module => ({default: memo(module.Groups)})));
 const Nodes = lazy(() => pageChunks.nodes().then(module => ({default: memo(module.Nodes)})));
@@ -95,7 +93,7 @@ export default function App() {
   if (settingsOpen && !settingsMounted) setSettingsMounted(true);
   const [busy, setBusy] = useState(false);
   const [dirty, setDirty] = useState(false);
-  const [leaving, setLeaving] = useState<Screen | null>(null);
+  const [leaving, setLeaving] = useState<(() => void) | null>(null);
   const t = catalogs[locale];
   const preferences = useMemo(
     () => ({
@@ -140,7 +138,10 @@ export default function App() {
       else if (dirty && route() !== screen) {
         const next = route();
         history.replaceState(null, '', `#${screen}`);
-        setLeaving(next);
+        setLeaving(() => () => {
+          setScreen(next);
+          history.replaceState(null, '', `#${next}`);
+        });
       } else startTransition(() => setScreen(route()));
     };
     window.addEventListener('hashchange', changed);
@@ -225,6 +226,8 @@ export default function App() {
                     busy={busy}
                     connection={connection}
                     onSettings={() => startTransition(() => setSettingsOpen(true))}
+                    leave={action => (dirty ? setLeaving(() => action) : action())}
+                    onSignedOut={() => setConnection(null)}
                   >
                     {screens
                       .filter(page => visited.has(page))
@@ -241,7 +244,12 @@ export default function App() {
                                 {page === 'dns' && <Dns connection={connection} setBusy={setBusy} />}
                               </Suspense>
                             ) : (
-                              <UnavailablePage title={t[page]} message={t[unavailable[resource].need]} docs={unavailable[resource].docs} />
+                              <UnavailablePage
+                                title={t[page]}
+                                description={t[`${page}Description`]}
+                                message={t[unavailable[resource].need]}
+                                docs={unavailable[resource].docs}
+                              />
                             )}
                           </Activity>
                         );
@@ -274,10 +282,7 @@ export default function App() {
                     label={t.discard}
                     confirm={() => {
                       window.dispatchEvent(new Event('lite-discard-draft'));
-                      if (leaving) {
-                        setScreen(leaving);
-                        history.replaceState(null, '', `#${leaving}`);
-                      }
+                      leaving?.();
                       setLeaving(null);
                       setDirty(false);
                     }}
@@ -294,31 +299,20 @@ export default function App() {
   );
 }
 
-function UnavailablePage({title, message, docs}: {title: string; message: string; docs: DocsAnchor}) {
+function UnavailablePage({title, description, message, docs}: {title: string; description: string; message: string; docs: DocsAnchor}) {
   const t = useMessages();
   const locale = useContext(LocaleContext);
-  const ready = true;
-  const motion = usePageMotion(ready);
   return (
-    <Layout
-      height="fill"
-      header={
-        <LayoutHeader ref={motion.header}>
-          <Heading level={1} tabIndex={-1}>
-            {title}
-          </Heading>
-        </LayoutHeader>
-      }
+    <PageFrame
+      title={title}
+      description={description}
+      ready
       content={
-        <LayoutContent className="lite-page-content">
-          <VStack ref={motion.body}>
-            <EmptyState
-              title={t.unsupported}
-              description={message}
-              actions={<Button label={t.docsLink} variant="secondary" href={docsHref(locale, docs)} target="_blank" />}
-            />
-          </VStack>
-        </LayoutContent>
+        <EmptyState
+          title={t.unsupported}
+          description={message}
+          actions={<Button label={t.docsLink} variant="secondary" href={docsHref(locale, docs)} target="_blank" />}
+        />
       }
     />
   );

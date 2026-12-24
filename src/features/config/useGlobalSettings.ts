@@ -8,6 +8,7 @@ import {engineOf} from '../../api/engines';
 import type {ConfigDiagnostic, ConfigSource} from '../../api/model';
 import {blockFields, scanConfig} from '../../dae/text';
 import {numberSetting, serializeSetting, settingGroups, settingValue, writeSettings, type SettingField} from '../../dae/settings';
+import {fitsBody, validationBodyLimit} from '../../dae/fitsBody';
 import {fileName, restartSettings, validationSources} from '../../dae/sources';
 import {useDraftGuard} from '../../shell/draft';
 import {within} from '../../shell/route';
@@ -21,7 +22,8 @@ const u64 = '18446744073709551615';
 
 export function useGlobalSettings({query, go}: PageProps) {
   const t = useT();
-  const caps = useCapabilities().data?.resources;
+  const discovery = useCapabilities().data;
+  const caps = discovery?.resources;
   const available = offered(caps, 'config', {whileLoading: false});
   const config = useConfig(available);
   const version = useVersion().data;
@@ -83,6 +85,7 @@ export function useGlobalSettings({query, go}: PageProps) {
       group: definition.group,
       label: t(definition.label),
       hint: hint(definition),
+      help: definition.help ? t(definition.help) : null,
       // A picker lists the accepted values, plus a stored value outside them so it still shows as it is.
       items: picked
         ? [
@@ -116,6 +119,23 @@ export function useGlobalSettings({query, go}: PageProps) {
     complete(source) === true &&
     !engine.holdsCredentials(source);
   const busy = !!editor.busy;
+  // The draft can move onto the file as it is now only where its section is plainly the same one: no more than one
+  // before and after, and no edited key written twice.
+  const sections = (content: string) => {
+    const {blocks, tokens} = scanConfig(content);
+    return blocks.filter(block => block.name === schema?.name).map(block => blockFields(content, block, tokens));
+  };
+  const before = conflict ? sections(draft.source.content) : [];
+  const after = conflict ? sections(source?.content ?? '') : [];
+  const rebase =
+    conflict &&
+    source &&
+    draft.id === chosen.id &&
+    before.length <= 1 &&
+    before.length === after.length &&
+    !Object.keys(patch).some(key => (after[0] ?? []).filter(field => field.name === key).length > 1)
+      ? {...draft, source}
+      : null;
   const blocked = !draft || !writable || conflict || fields.some(field => field.key in patch && field.invalid);
   const rejected = refusalDetails(editor.error)?.diagnostics ?? null;
   const unread = editor.error instanceof LocalError && editor.error.key === 'ui.writtenNotRead';
@@ -125,20 +145,25 @@ export function useGlobalSettings({query, go}: PageProps) {
   const save = async () => {
     if (blocked || busy || !schema || !chosen) return;
     const content = writeSettings(draft.source.content, schema, chosen.index, patch);
+    const limit = validationBodyLimit(discovery);
     const candidates = validationSources(
       sources.filter(source => complete(source)),
-      {id: source.id, content}
+      {id: source.id, content},
+      limit
     );
     if (caps?.config_validate.available && caps.config_validate.modes?.includes('full')) {
       if (!candidates) {
         setFailure(t('config.incomplete'));
         return;
       }
-      const result = await editor.validate({sources: candidates, mode: 'full'});
-      if (!result) return;
-      if (!result.valid) {
-        setFailure(result.diagnostics);
-        return;
+      // A check too large to send is left to the write, which the backend validates itself.
+      if (fitsBody(candidates, limit)) {
+        const result = await editor.validate({sources: candidates, mode: 'full'});
+        if (!result) return;
+        if (!result.valid) {
+          setFailure(result.diagnostics);
+          return;
+        }
       }
     }
     const result = await editor.apply(draft.source, content);
@@ -170,6 +195,13 @@ export function useGlobalSettings({query, go}: PageProps) {
     writable,
     dirty: !!draft,
     conflict,
+    keep: rebase
+      ? () => {
+          editor.cancel();
+          setFailure(null);
+          setDraft(rebase);
+        }
+      : null,
     failure: Array.isArray(refusal) ? (restart.length ? null : t('config.invalid', {n: refusal.filter(item => item.level === 'error').length})) : refusal,
     restart,
     restartCommand: engine.restartCommand,

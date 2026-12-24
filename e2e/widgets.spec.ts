@@ -1676,8 +1676,10 @@ test.describe('small and narrow panel widgets', () => {
     await page.goto('/#/settings');
     const body = floating(page).locator('.rp-widget-body');
     const card = (form: string, size: string) => body.locator(`[data-widget-id="memory-${form}-${size}"]`);
-    // Medium names resident memory and the cgroup's use against its limit; large adds the chart and keeps the limit.
-    for (const size of ['medium', 'large']) await expect(card('sparkline', size).locator('.rp-kv')).toContainText(/cgroup used\s*\S+(?: MB)? \/ \S+ MB/);
+    // Medium names resident memory and the cgroup's use against its limit; large leaves both to the chart's legend and keeps the limit.
+    await expect(card('sparkline', 'medium').locator('.rp-kv')).toContainText(/cgroup used\s*\S+(?: MB)? \/ \S+ MB/);
+    await expect(card('sparkline', 'large').locator('.rp-kv')).toContainText(/cgroup limit\s*\S+ MB/);
+    await expect(card('sparkline', 'large').getByText('cgroup used')).toHaveCount(1);
     await expect(card('sparkline', 'large').locator('.rp-compact-chart')).toBeVisible();
     await expect(card('sparkline', 'medium').locator('.rp-compact-chart')).toHaveCount(0);
     await expect(card('kv', 'medium').getByRole('meter')).toHaveCount(1);
@@ -1736,3 +1738,18 @@ for (const [lang, slash] of [
       expect(Math.abs(label.y - value.y)).toBeLessThanOrEqual(0.5);
     });
   });
+
+test('the panel editor stays open when the layout cannot be stored', async ({page}) => {
+  await page.goto('/#/settings');
+  await openEditor(page);
+  await page.evaluate(() => {
+    const write = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === 'doona-widgets') throw new DOMException('full', 'QuotaExceededError');
+      write.call(this, key, value);
+    };
+  });
+  await editor(page).getByRole('button', {name: 'Save', exact: true}).click();
+  await expect(page.getByText("Couldn't save the layout: browser storage is unavailable.")).toBeVisible();
+  await expect(editor(page)).toBeVisible();
+});

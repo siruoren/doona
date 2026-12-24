@@ -11,9 +11,6 @@
 .rp-chart-wait.swarm {
   min-height: 381px;
 }
-.rp-chart-wait.bars {
-  min-height: 136px;
-}
 /* The runtime settings form: a row of described fields, the recorders and the apply row. */
 .rp-chart-wait.form {
   min-height: 204px;
@@ -131,7 +128,7 @@
   height: var(--rp-line-caption);
   width: 40%;
 }
-/* The room a held card has under its title (ModuleState), which a one-line control card does not have. */
+/* The room a held card has under its title (ModuleState). */
 .rp-skeleton-bar.fill {
   flex: 1 1 0;
   min-block-size: 0;
@@ -243,22 +240,6 @@
   .rp-skeleton-text {
     animation: rp-skeleton var(--rp-duration-skeleton) ease-in-out infinite;
   }
-}
-.rp-card-link {
-  color: inherit;
-  text-decoration: none;
-  cursor: pointer;
-  outline: none;
-  transition:
-    border-color var(--rp-duration) var(--rp-ease),
-    background var(--rp-duration) var(--rp-ease),
-    transform var(--rp-duration) var(--rp-ease);
-}
-.rp-card-link[data-hovered] {
-  border-color: var(--rp-accent);
-}
-.rp-card-link[data-pressed] {
-  background: var(--rp-overlay);
 }
 .rp-card {
   scroll-margin-block-start: calc(var(--rp-topbar) + var(--rp-space-4));
@@ -393,13 +374,13 @@
 }
 .rp-global-controls {
   flex: none;
-  /* Apply reads the cluster's gap (--rp-space-3) from the control before it in every control card: after a segmented
+  /* Apply reads the cluster's gap (--rp-space-3) from the control before it: after a segmented
      control's track that is the gap itself, and after this quiet picker it is the picker's own inline padding, which
      draws nothing. */
   gap: 0;
   flex-wrap: nowrap;
 }
-:is(.rp-control-card > .rp-row, .rp-widget-row):has(> .rp-global-controls) {
+.rp-widget-row:has(> .rp-global-controls) {
   gap: var(--rp-space-2);
 }
 .rp-widget-row:has(> .rp-global-controls) > .rp-kv-label {
@@ -647,8 +628,7 @@
   line-height: var(--rp-value-line);
 }
 /* Label icons keep their size when the label truncates. */
-.rp-tile-head > svg,
-.rp-qlabel > svg {
+.rp-tile-head > svg {
   flex: none;
 }
 /* A narrow responsive tile's icon carries the hidden caption's tooltip, at the icon's own size. */
@@ -673,16 +653,20 @@
 .rp-tint-c5 > svg {
   color: var(--rp-c5);
 }
-.rp-side [data-group='activity'] {
+.rp-side [data-group='activity'],
+.rp-side:has([data-group='activity'] [aria-current='page']) .rp-nav-slider {
   --rp-group: var(--rp-c1);
 }
-.rp-side [data-group='traffic'] {
+.rp-side [data-group='traffic'],
+.rp-side:has([data-group='traffic'] [aria-current='page']) .rp-nav-slider {
   --rp-group: var(--rp-c6);
 }
-.rp-side [data-group='routing'] {
+.rp-side [data-group='routing'],
+.rp-side:has([data-group='routing'] [aria-current='page']) .rp-nav-slider {
   --rp-group: var(--rp-c3);
 }
-.rp-side [data-group='settings'] {
+.rp-side [data-group='settings'],
+.rp-side:has([data-group='settings'] [aria-current='page']) .rp-nav-slider {
   --rp-group: var(--rp-c4);
 }
 .rp-nav > svg {
@@ -693,18 +677,6 @@
 .rp-nav[aria-current='page'] {
   font-weight: 600;
   color: var(--rp-text);
-}
-.rp-side:has([data-group='activity'] [aria-current='page']) .rp-nav-slider {
-  --rp-group: var(--rp-c1);
-}
-.rp-side:has([data-group='traffic'] [aria-current='page']) .rp-nav-slider {
-  --rp-group: var(--rp-c6);
-}
-.rp-side:has([data-group='routing'] [aria-current='page']) .rp-nav-slider {
-  --rp-group: var(--rp-c3);
-}
-.rp-side:has([data-group='settings'] [aria-current='page']) .rp-nav-slider {
-  --rp-group: var(--rp-c4);
 }
 :root:not([data-wordmark='plain']) .rp-brand-text > span:first-child {
   background: linear-gradient(90deg, var(--rp-c1), var(--rp-c3), var(--rp-c6));
@@ -877,16 +849,18 @@
   flex: none;
   gap: var(--rp-space-1);
 }
-/* Badges and a status light share a baseline: each lends its text's, so their words sit on one line whatever the font. */
+/* A card's status can bring a quiet icon button (the help beside it), which is taller than a badge and the light, so
+   every card's row takes that height: the cards in one grid row stay equal, and the dot, the badge, the status and the
+   button sit on one centre line. */
 .rp-cardview-meta {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  align-items: center;
   gap: var(--rp-space-2) var(--rp-space-3);
   min-width: 0;
+  min-block-size: var(--rp-control-xs);
 }
-/* A status with a tooltip truncates in an inline block, whose baseline would be its bottom edge; as a block it lends
-   the light its text's. */
+/* A status with a tooltip truncates in an inline block, which adds descender room under it; as a block it adds none. */
 .rp-cardview-meta .rp-light > span > .rp-truncate {
   display: block;
 }

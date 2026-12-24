@@ -1,12 +1,14 @@
 import {useEffect, useEffectEvent, useRef, useState} from 'react';
 import {useConfigEditor} from '../../store';
+import type {EditResult} from '../../store/mainSource';
 import {useT} from '../../i18n';
 import type {ConfigSource, RuleSource} from '../../api/model';
-import {toast, toastFailure} from '../../ui/ui';
+import {toast} from '../../ui/ui';
 import {parseConditions, serializeConditions, type RuleConditionRow} from '../../dae/conditions';
 import type {RuleConditionKind} from '../../dae/groups';
 import {addFallback, addRule, removeRule, replaceRule, type RuleAnchor} from '../../dae/ruleText';
 import type {RuleSeed} from '../shared/link';
+import {editProblem, editToast} from '../shared/pending';
 import {ruleWritten} from '../shared/ruleNotice';
 import {addRuleReason, addRuleTip, removalView, ruleDraftView, type ReasonKeys, type RuleDraftView} from './view';
 import {useDraftGuard} from '../../shell/draft';
@@ -26,7 +28,7 @@ export type RuleEditorModel = {
   busy: boolean;
   addDisabled: boolean;
   addReason: string | null;
-  dialog: {kind: 'add'} | {kind: 'remove'; expression: string; help: string} | {kind: 'edit'; expression: string; fallback: boolean} | null;
+  dialog: {kind: 'add'} | {kind: 'remove'; expression: string; help: string} | {kind: 'edit'; expression: string; outbound: string; fallback: boolean} | null;
   dialogTitle: string;
   submitLabel: string;
   close: () => void;
@@ -50,6 +52,8 @@ type RuleEditorOptions<R extends EditedRule> = {
   canWrite: boolean;
   // The listed rules and the configuration they were read with; an edit needs both from one generation.
   list: {rules: R[]; generation_id: string} | undefined;
+  // Rules paused in the configuration, which the backend does not list; they can be removed, never inserted beside.
+  paused?: R[];
   config: {sources: ConfigSource[]; generation_id: string} | undefined;
   retry: () => void;
   // Insertion points, by rule ID or `end` for before the fallback.
@@ -58,8 +62,10 @@ type RuleEditorOptions<R extends EditedRule> = {
   target: string;
   anchor: (source: ConfigSource, rule: R) => RuleAnchor | null;
   // Where a rule goes at the end of a list whose fallback is not written, if anywhere.
-  end?: (sources: ConfigSource[]) => {source: ConfigSource; anchor: RuleAnchor} | null;
+  end?: (sources: ConfigSource[], rules: R[]) => {source: ConfigSource; anchor: RuleAnchor} | null;
   kinds: readonly RuleConditionKind[];
+  // What the list refuses in a typed condition, beyond the form every condition has.
+  accepts?: (condition: string) => boolean;
   reasons?: ReasonKeys;
   // What Cancel does beyond closing the dialog, such as dropping a navigation's seed.
   onClose?: () => void;
@@ -72,6 +78,7 @@ type RuleEditorOptions<R extends EditedRule> = {
 export function useRuleEditor<R extends EditedRule>({
   canWrite,
   list,
+  paused = [],
   config,
   retry,
   positions,
@@ -79,13 +86,18 @@ export function useRuleEditor<R extends EditedRule>({
   anchor,
   end,
   kinds,
+  accepts,
   reasons,
   onClose,
   link
 }: RuleEditorOptions<R>) {
   const t = useT();
   const editor = useConfigEditor(retry);
-  const report = useEffectEvent((error: Error) => toastFailure(error, t, t('ui.writeFailed')));
+  const refuse = (result: EditResult) => {
+    const problem = editProblem(result, config?.sources ?? [], t);
+    if (problem) toast(...editToast(problem));
+  };
+  const report = useEffectEvent((error: Error) => refuse({kind: 'failed', error}));
   useEffect(() => {
     if (editor.error) report(editor.error);
   }, [editor.error]);
@@ -178,10 +190,29 @@ export function useRuleEditor<R extends EditedRule>({
     });
     if (!result) return false;
     if (result.diagnostics) {
-      toast('negative', t('ui.writeInvalid', {n: result.diagnostics.filter(d => d.level === 'error').length}));
+      refuse({kind: 'invalid', diagnostics: result.diagnostics});
       return false;
     }
     return true;
+  };
+  // Rewrites a rule's line at once, without a dialog.
+  const rewrite = async (rule: R, transform: (text: string, at: RuleAnchor) => string | null, done: Parameters<typeof ruleWritten>[0], locate = anchor) => {
+    if (pending.current || editor.busy) return;
+    const source = sources.find(source => source.id === rule.source?.source_id);
+    const at = source ? locate(source, rule) : null;
+    if (!canWrite || !source?.writable || !at || list?.generation_id !== config?.generation_id) {
+      stale();
+      return;
+    }
+    pending.current = true;
+    try {
+      if (await write(source, text => transform(text, at))) {
+        const notice = ruleWritten(done, t);
+        toast('positive', notice.text, {detail: notice.detail});
+      }
+    } finally {
+      pending.current = false;
+    }
   };
   const submit = async (dismiss: () => void) => {
     if (pending.current) return;
@@ -194,7 +225,7 @@ export function useRuleEditor<R extends EditedRule>({
       dialog.kind !== 'add' ? dialog.rule : dialog.rules.find(rule => (form.before === 'end' ? rule.kind === 'fallback' : rule.rule_id === form.before));
     const appended =
       ((dialog.kind === 'add' && form.before === 'end') || (dialog.kind === 'edit' && rule?.kind === 'fallback')) && !rule?.source
-        ? (end?.(dialog.sources) ?? null)
+        ? (end?.(dialog.sources, dialog.kind === 'add' ? dialog.rules : []) ?? null)
         : null;
     const source = appended?.source ?? dialog.sources.find(source => source.id === rule?.source?.source_id);
     const at = appended?.anchor ?? (source && rule ? anchor(source, rule) : null);
@@ -226,7 +257,7 @@ export function useRuleEditor<R extends EditedRule>({
   };
   const conditionRows = conditions?.map(row => ({...row, draft: ruleDraftView(row.kind, row.value, true, serializeConditions([row]), '', t, kinds)})) ?? null;
   const first = conditions?.[0];
-  const rawDraft = ruleDraftView(first?.kind ?? kinds[0], first?.value ?? '', visual, condition, form.condition, t, kinds);
+  const rawDraft = ruleDraftView(first?.kind ?? kinds[0], first?.value ?? '', visual, condition, form.condition, t, kinds, accepts);
   const draft =
     visual && conditionRows
       ? {...rawDraft, valid: conditionRows.every(row => row.draft.valid), pickError: conditionRows.find(row => !row.draft.valid)?.draft.pickError}
@@ -236,7 +267,7 @@ export function useRuleEditor<R extends EditedRule>({
     dialog?.kind === 'remove'
       ? {kind: 'remove' as const, ...removalView(dialog.rule, sources, t)}
       : dialog?.kind === 'edit'
-        ? {kind: 'edit' as const, expression: dialog.rule.expression, fallback: dialog.rule.kind === 'fallback'}
+        ? {kind: 'edit' as const, expression: dialog.rule.expression, outbound: dialog.outbound, fallback: dialog.rule.kind === 'fallback'}
         : dialog && {kind: dialog.kind};
   const noPosition = !!list && !!config && !positions.length;
   const model: RuleEditorModel = {
@@ -252,7 +283,7 @@ export function useRuleEditor<R extends EditedRule>({
       if (list) open({kind: 'add'});
     },
     openRemove: (id: string) => {
-      const rule = rules.find(rule => rule.rule_id === id);
+      const rule = [...rules, ...paused].find(rule => rule.rule_id === id);
       if (rule && list) open({kind: 'remove', rule});
     },
     submit,
@@ -303,5 +334,5 @@ export function useRuleEditor<R extends EditedRule>({
     expressionHint: refused ? t('rule.expressionNoRows') : null
   };
   // `open` lets each list start an edit with its own target vocabulary.
-  return {model, open};
+  return {model, open, rewrite};
 }

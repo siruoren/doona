@@ -6,7 +6,11 @@ import type {ConfigDiagnostic, ConfigSource, EffectiveConfig} from '../../api/mo
 import {hookHarness} from '../../store/testHelpers';
 import {useGlobalSettings} from './useGlobalSettings';
 
-vi.mock('react', async original => ({...(await original<typeof import('react')>()), ...hookHarness.hooks}));
+vi.mock('react', async original => ({
+  ...(await original<typeof import('react')>()),
+  ...hookHarness.hooks,
+  useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read()
+}));
 vi.mock('../../store', () => ({
   useCapabilities: () => ({data: caps}),
   useConfig: () => config,
@@ -151,6 +155,31 @@ it.each(['digest', 'source', 'section'])('blocks a draft after its %s changes', 
   expect(editor.apply).not.toHaveBeenCalled();
 });
 
+it('keeps a draft over a file changed on disk', async () => {
+  const source = config.data!.sources[0];
+  source.content = 'global { log_level: warn }\n';
+  field('mptcp').change('true');
+  const fresh = {...source, content: 'global { log_level: info }\n', content_sha256: 'changed'};
+  config.data!.sources[0] = fresh;
+  read().keep!();
+  expect(read().conflict).toBe(false);
+  await read().save();
+  expect(editor.apply).toHaveBeenCalledWith(fresh, 'global { log_level: info \n  mptcp: true\n}\n');
+});
+
+it.each([
+  ['the section is gone', 'routing {}\n'],
+  ['a second section appeared', 'global {}\nglobal {}\n'],
+  ['an edited key is written twice', 'global { mptcp: false mptcp: false }\n']
+])('offers no keep when %s', (_, content) => {
+  const source = config.data!.sources[0];
+  source.content = 'global { log_level: warn }\n';
+  field('mptcp').change('true');
+  config.data!.sources[0] = {...source, content, content_sha256: 'changed'};
+  expect(read().conflict).toBe(true);
+  expect(read().keep).toBeNull();
+});
+
 it.each(['validation', 'apply', '422', 'restart'])('explains %s refusals and counts only errors', async mode => {
   const diagnostic: ConfigDiagnostic = {
     level: 'error',
@@ -190,6 +219,14 @@ it.each(['include', 'absent'])('writes the %s section without changing other tex
   expect(editor.apply).toHaveBeenCalledWith(source, content);
   expect(editor.validate.mock.calls[0][0].sources.find((item: {id: string}) => item.id === source.id).content).toBe(content);
   expect(read(query).dirty).toBe(false);
+});
+
+it('leaves a check too large to send to the write', async () => {
+  caps.limits.max_json_body_bytes = 100;
+  field('mptcp').change('true');
+  await read().save();
+  expect(editor.validate).not.toHaveBeenCalled();
+  expect(editor.apply).toHaveBeenCalledOnce();
 });
 
 it('tells a write that could not be read back apart from a failed read, and keeps the draft', async () => {

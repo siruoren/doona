@@ -10,6 +10,7 @@ import {
   ChoiceMenu,
   DataTable,
   DetailPanel,
+  Disclosure,
   ErrorMessage,
   PageSkeleton,
   SkeletonBody,
@@ -34,6 +35,7 @@ import {useFlowRecords} from './useFlowRecords';
 import {ruleHref} from '../shared/link';
 import {QuickRuleButton, RuleDialog} from '../shared/RuleDialog';
 import {useFlowsPage} from './useFlowsPage';
+import {MissingLine, MissingNotice} from '../shared/MissingData';
 import {TableCards} from '../../ui/TableCards';
 
 type FlowRow = ReturnType<typeof useFlowRecords>['rows'][number];
@@ -64,6 +66,8 @@ function RoutingMap(props: PageProps) {
         </Button>
       </Toolbar>
       <ErrorMessage error={view.error} onRetry={view.retry} />
+      {/* The tree draws the rules without any flow, so a closed notice still leaves the reason. */}
+      {view.missing && view.state === 'ready' && <MissingNotice notice="flows" missing={view.missing} keepLine />}
       <Card
         title={t('flow.topology')}
         note={t('flow.topologyNote')}
@@ -82,7 +86,7 @@ function RoutingMap(props: PageProps) {
       >
         {/* The tree's height follows the flows it draws, so its Skeleton is a block of a typical tree's. */}
         {view.state === 'loading' && <SkeletonBody shape="block" height={480} typical />}
-        {view.state === 'empty' && <Empty>{t('flow.mapEmpty')}</Empty>}
+        {view.state === 'empty' && (view.missing ? <MissingLine missing={view.missing} /> : <Empty>{t('flow.mapEmpty')}</Empty>)}
         {view.state === 'ready' && (
           <>
             <span className="rp-tree-hint">{t('flow.treePanHint')}</span>
@@ -164,6 +168,8 @@ function FlowRecords(props: PageProps) {
     ],
     [t, view.rulesListed, view.shownColumns]
   );
+  // Nothing recorded and a known reason why: controls over an empty table would say less.
+  if (view.missing) return <MissingLine missing={view.missing} />;
   return (
     <>
       <ErrorMessage error={view.error} onRetry={view.retry} />
@@ -264,6 +270,16 @@ function FlowRecords(props: PageProps) {
                         <code>{step.raw}</code>
                       </pre>
                     )}
+                    {step.selections.map((selection, i) => (
+                      <div key={i} className="rp-col">
+                        <Kv inline items={selection.fields} />
+                        {selection.candidates && (
+                          <Disclosure flush title={selection.candidates.title}>
+                            <Kv detail items={selection.candidates.items} />
+                          </Disclosure>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 ))}
               </div>

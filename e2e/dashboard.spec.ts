@@ -140,7 +140,7 @@ test('a first visit lays the overview preset on a 12-column grid, wider cards in
   expect(Math.abs(upload.x + upload.width - (outbounds.x + outbounds.width))).toBeLessThanOrEqual(1);
 });
 
-test('a dash says why its value is missing, and a card title says when its data was read', async ({page}) => {
+test('a card says when the backend does not provide its data, and a card title says when its data was read', async ({page}) => {
   await page.setViewportSize({width: 1440, height: 900});
   const backend = await mockBackend(page);
   // A backend without the usage extension, as dae: today's usage has nothing to read.
@@ -151,14 +151,7 @@ test('a dash says why its value is missing, and a card title says when its data 
   await page.goto('/#/activity');
   const usage = tile(page, 'usageToday');
   await expect(usage.locator('.rp-card')).toBeVisible();
-  const dash = usage.locator('.rp-card [data-tip]').filter({hasText: /^—$/});
-  await expect(dash).toHaveCount(1);
-  // A pointer move first puts react-aria in pointer modality, where hovering opens a tip.
-  await page.mouse.move(0, 0);
-  await dash.hover();
-  await expect(page.getByRole('tooltip')).toHaveText('Not provided by the backend');
-  await page.mouse.move(0, 0);
-  await expect(page.getByRole('tooltip')).toHaveCount(0);
+  await expect(usage.getByText('Not provided by the backend', {exact: true})).toBeVisible();
   // The outbound usage card has read, so its title names when and how often; the words are worked out as it opens.
   const outbounds = tile(page, 'outbounds');
   await outbounds.scrollIntoViewIfNeeded();
@@ -426,4 +419,44 @@ test.describe('status details link', () => {
     await page.goto('/#/activity');
     await expect(links).toHaveText(translate('zh-TW', 'act.limited', {n: 1}));
   });
+});
+
+test("the offer to replace another tab's layout goes when the draft changes", async ({page}) => {
+  await edit(page);
+  await page.evaluate(() => localStorage.setItem('doona-dashboard', JSON.stringify({version: 4, preset: 'node', items: []})));
+  await tile(page, 'exit')
+    .getByRole('button', {name: /^Remove/})
+    .click();
+  await done(page);
+  const replace = page.getByRole('button', {name: 'Replace it', exact: true});
+  await expect(replace).toBeVisible();
+  await tile(page, 'upload')
+    .getByRole('button', {name: /^Remove/})
+    .click();
+  await expect(replace).toHaveCount(0);
+  await done(page);
+  await replace.click();
+  await expect(page.getByRole('button', {name: 'Done', exact: true})).toHaveCount(0);
+  const ids = (await stored(page))!.items.map(item => item.id);
+  expect(ids).not.toContain('exit');
+  expect(ids).not.toContain('upload');
+});
+
+test("another tab's layout shows on return to Activity", async ({page}) => {
+  await mockBackend(page);
+  await page.goto('/#/activity');
+  // The live legend, not the cell alone, which the startup Skeleton draws too.
+  await expect(tile(page, 'history').locator('.rp-legend').first()).toBeVisible();
+  await page.goto('/#/settings');
+  // Activity is kept hidden, with the cards it showed.
+  await expect(tile(page, 'history')).toBeHidden();
+  const other = await page.context().newPage();
+  await other.route('**/other-tab', route => route.fulfill({contentType: 'text/html', body: ''}));
+  await other.goto('/other-tab');
+  const heard = await page.evaluateHandle(() => ({event: new Promise<void>(done => addEventListener('storage', () => done(), {once: true}))}));
+  await other.evaluate(() => localStorage.setItem('doona-dashboard', JSON.stringify({version: 4, preset: 'overview', items: [{id: 'latency'}]})));
+  await heard.evaluate(({event}) => event);
+  await page.goto('/#/activity');
+  await expect(tile(page, 'latency')).toBeVisible();
+  await expect(tile(page, 'history')).toHaveCount(0);
 });

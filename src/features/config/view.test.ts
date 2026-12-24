@@ -2,23 +2,12 @@ import {expect, it} from 'vitest';
 import {capabilities, configNotes, version} from '../../../mock/fixtures';
 import {limitHint} from '../shared/limitHint';
 import {createMockApi} from '../../../mock';
-import {engineOf} from '../../api/engines';
+import {configOf, engineOf} from '../../api/engines';
 import {translate, type Translator} from '../../i18n';
-import {
-  configMetadata,
-  saveReason,
-  saveView,
-  validateReason,
-  sourceView,
-  readOnlyBadge,
-  diagnosticSummary,
-  filterDiagnostics,
-  diagnosticsOpen,
-  sectionSummaries,
-  sourceMarks
-} from './view';
+import {configMetadata, saveView, validateReason, sourceView, readOnlyBadge, listedCount, reportedDiagnostics, sectionSummaries, sourceMarks} from './view';
 import {diagnosticRows} from '../shared/diagnosticRows';
 import type {ConfigSource} from '../../api/model';
+import {fitsBody} from '../../dae/fitsBody';
 import {validationSources} from '../../dae/sources';
 import {diagnose} from '../../../mock/config';
 const t: Translator = (key, params) => translate('en', key, params);
@@ -145,38 +134,39 @@ it('shows the backend words of a reused code once, in the detail', async () => {
   expect(row.backend).toBe(configNotes[0].message);
   expect(row.text).not.toContain(configNotes[0].message);
 });
-it('filters the rows by level, and falls back to all when a level has none', () => {
-  const error = {...configNotes[0], level: 'error' as const, code: 'other', message: 'Bad'};
-  const rows = diagnosticRows([error, configNotes[0]], [], 'en-US', t);
-  expect(filterDiagnostics(rows, 'error')).toEqual({level: 'error', rows: [rows[0]]});
-  expect(filterDiagnostics(rows, 'all')).toEqual({level: 'all', rows});
-  expect(filterDiagnostics(rows, 'info')).toEqual({level: 'all', rows});
+it('lists the settings the engine skipped or partly applied as warnings at their line, only where it offers them', async () => {
+  const config = await createMockApi().config();
+  const compatibility = {...config['x-honk']!.compatibility!, truncated: true};
+  const report = {diagnostics: [configNotes[0]], 'x-honk': {compatibility}};
+  const {diagnostics, truncated} = reportedDiagnostics(configOf(version), capabilities.resources.config, report);
+  const [, ...rows] = diagnosticRows(diagnostics, config.sources, 'en-US', t, 'src-main');
+  const lines = config.sources[0].content.split('\n');
+  const lineOf = (text: string) => lines.findIndex(line => line.trim() === text) + 1;
+  const unused = 'Accepted for compatibility; the runtime does not use this setting.';
+  expect(rows.map(({level, text, backend, action}) => ({level, text, backend, action}))).toEqual(
+    [
+      [`Line ${lineOf('allow_insecure: false')}: global.allow_insecure is skipped`, unused],
+      [`Line ${lineOf('auto_config_kernel_parameter: true')}: global.auto_config_kernel_parameter is skipped`, unused],
+      [`Line ${lineOf('policy: fixed(0)')}: group.policy is only partly applied`, 'The group policy is selected without its arguments.']
+    ].map(([text, backend]) => ({level: 'warning', text, backend, action: 'jump'}))
+  );
+  expect(listedCount(rows.length, truncated, 'en-US')).toBe('3+');
+  expect(diagnosticRows(diagnostics, config.sources, 'en-US', t, 'src-rules')[1]).toMatchObject({
+    action: 'open',
+    where: expect.stringContaining('config.dae:')
+  });
+  expect(reportedDiagnostics(configOf(version), {}, report)).toEqual({diagnostics: report.diagnostics, truncated: false});
+  expect(reportedDiagnostics(null, capabilities.resources.config, report).diagnostics).toBe(report.diagnostics);
 });
 it.each([
   ['a line in the source on show', 'main', 5, 'Line 5: No group named "alpha"', 'jump'],
   ['the source on show as a whole', 'main', null, 'No group named "alpha"', null],
   ['a line in another source', 'include', 8, 'rules.dae line 8: No group named "alpha"', 'open'],
-  ['another source as a whole', 'include', null, 'rules.dae: No group named "alpha"', 'open']
+  ['another source as a whole', 'include', null, 'rules.dae: No group named "alpha"', 'open'],
+  ['a file only a draft includes', 'included-1', 3, 'included-1 line 3: No group named "alpha"', null]
 ] as const)('lists %s with its place and action', (_, sourceId, line, text, action) => {
   const item = {...configNotes[0], source_id: sourceId, line, code: 'unknown_outbound', message: '', params: {name: 'alpha'}};
   expect(diagnosticRows([item], [source(''), source('', 'include')], 'en-US', t, 'main')[0]).toMatchObject({text, action});
-});
-it('counts repeated diagnostics and keys errors by what they say, not where', () => {
-  const error = {...configNotes[0], level: 'error' as const, code: 'other', message: 'Bad'};
-  const rows = diagnosticRows([error, error, {...error, line: 9}, configNotes[0]], [], 'en-US', t);
-  const summary = diagnosticSummary(rows);
-  expect(summary).toMatchObject({errors: 3, warnings: 1, infos: 0});
-  expect(summary.errorKeys).toHaveLength(1);
-  expect(diagnosticSummary(diagnosticRows([{...error, message: 'Other'}], [], 'en-US', t)).errorKeys).not.toEqual(summary.errorKeys);
-});
-it.each([
-  ['errors open the list', ['a'], null, true],
-  ['warnings alone leave it shut', [], null, false],
-  ['a collapse holds while the errors are the same', ['a'], {open: false, errorKeys: ['a', 'b']}, false],
-  ['a new error opens it again', ['a', 'c'], {open: false, errorKeys: ['a']}, true],
-  ['an open holds without errors', [], {open: true, errorKeys: []}, true]
-] as const)('%s', (_, errorKeys, choice, open) => {
-  expect(diagnosticsOpen([...errorKeys], choice && {...choice, errorKeys: [...choice.errorKeys]})).toBe(open);
 });
 it('keeps a diagnostic row id when the diagnostics before it go away', async () => {
   const configSources = (await createMockApi().config()).sources;
@@ -354,6 +344,23 @@ it('does not submit pathless includes or validate an omitted replacement source'
   expect(validationSources([main, include], {id: include.id, content: 'routing { fallback: direct }'})).toBeNull();
 });
 
+it('sends only the main file and the edited one when the whole request is over the limit', () => {
+  const main = source("include { 'rules.dae' }");
+  const include = source('routing {}', 'include');
+  const other = {...source(`# ${'x'.repeat(2000)}`, 'include'), id: 'other', path: '/etc/honk/other.dae'};
+  const all = [main, include, other];
+  const ids = (replacement?: {id: string; content: string}, limit = 1000) => validationSources(all, replacement, limit)!.map(item => item.id);
+  expect(ids(undefined, 4000)).toEqual([main.id, include.id, other.id]);
+  expect(ids({id: include.id, content: 'routing { fallback: direct }'})).toEqual([main.id, include.id]);
+  expect(ids({id: include.id, content: include.content})).toEqual([main.id]);
+  expect(ids({id: main.id, content: 'routing {}'})).toEqual([main.id]);
+  expect(ids()).toEqual([main.id]);
+  // Still over the limit: the reduced request is returned for the caller to refuse or skip.
+  const large = {id: include.id, content: 'x'.repeat(2000)};
+  expect(ids(large)).toEqual([main.id, include.id]);
+  expect(fitsBody(validationSources(all, large, 1000)!, 1000)).toBe(false);
+});
+
 it('counts groups without listing their policies', () => {
   const text = 'group {\n  fast { policy: min_avg10 }\n  pinned { policy: fixed(0) }\n}';
   expect(sectionSummaries([source(text)], honk, t).find(card => card.kind === 'group')?.summary).toBe('2 groups');
@@ -365,17 +372,6 @@ it('says why Save is disabled, and names the shortcut otherwise', () => {
   expect(saveView(null, true, null, true, t)).toEqual({disabled: false, tip: t('config.saveShortcutMac')});
   // A refetch that made the source read-only while a draft was open: Save is refused with the reason.
   expect(saveView(null, false, t('config.secretNote'), false, t)).toEqual({disabled: true, tip: t('config.secretNote')});
-});
-
-it('says why Apply is disabled, and nothing while it can run or another change is applied', () => {
-  const idle = {busy: false, conflict: false};
-  expect(saveReason(idle, t)).toBeNull();
-  expect(saveReason({...idle, busy: true, invalid: 'bad'}, t)).toBeNull();
-  // The text is still being checked: no reason yet, rather than a wrong one.
-  expect(saveReason({...idle, complete: null}, t)).toBeNull();
-  expect(saveReason({...idle, complete: false, conflict: true}, t)).toBe(t('config.incomplete'));
-  expect(saveReason({...idle, conflict: true, invalid: 'bad'}, t)).toBe('Keep or discard your changes first');
-  expect(saveReason({...idle, invalid: 'bad'}, t)).toBe('bad');
 });
 
 it('says why Validate is disabled: the main file is not whole, or the file on show is not validated', () => {

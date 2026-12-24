@@ -64,6 +64,32 @@
 .rp-light.muted {
   color: var(--rp-subtle);
 }
+/* S2's indicator-only NotificationBadge. At the end of a side navigation row; on a bottom bar, at the top end corner
+   of the hub's icon. */
+.rp-notification-badge {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--rp-negative);
+  flex-shrink: 0;
+}
+.rp-nav > .rp-notification-badge {
+  margin-inline-start: auto;
+}
+.rp-hubbar-pill {
+  position: relative;
+}
+.rp-hubbar-pill > .rp-notification-badge {
+  position: absolute;
+  inset-block-start: 4px;
+  inset-inline-end: 14px;
+}
+@media (forced-colors: active) {
+  .rp-notification-badge {
+    forced-color-adjust: none;
+    background: Highlight;
+  }
+}
 .rp-bar {
   display: flex;
   flex-direction: column;
@@ -152,15 +178,6 @@
   height: 100%;
   background: var(--meter, var(--rp-accent));
 }
-/* S2 Meter, size S: the small field label (12px, subdued) and a 4px track. */
-.rp-meter[data-size='S'] {
-  font-size: var(--rp-text-xs);
-  line-height: var(--rp-line-caption);
-}
-.rp-meter[data-size='S'] .l {
-  color: var(--rp-subtle);
-}
-.rp-meter[data-size='S'] .track,
 .rp-kv-meter .track {
   height: 4px;
   border-radius: 2px;
@@ -252,7 +269,7 @@
 .rp-limit-help {
   margin: 0;
 }
-.rp-limit-snippet {
+.rp-snippet {
   align-self: stretch;
   margin: 0;
   padding: var(--rp-space-2) var(--rp-space-3);

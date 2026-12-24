@@ -1,18 +1,20 @@
-import {useEffect, useRef, useState} from 'react';
+import {useEffect, useState} from 'react';
 import {offered} from '../../api/capabilities';
 import {outboundLabel} from '../../api/selectors';
 import {useT} from '../../i18n';
 import {matchPreset} from '../../dae/geodata';
+import {dnsFlatRules} from '../../dae/ruleText';
 import {unquote} from '../../dae/text';
 import {isBuiltinOutbound} from '../../dae/vocab';
 import {serviceSections} from '../../dae/templates';
+import {useDialogSession} from '../../shell/draft';
 import {within} from '../../shell/route';
 import type {PageProps} from '../../shell/routes';
 import {
   pendingRules,
   useCapabilities,
   usePendingRules,
-  useConfig,
+  useSectionConfig,
   useDnsRules,
   useGroups,
   useRules,
@@ -20,7 +22,7 @@ import {
   type PendingFailure
 } from '../../store';
 import {failureToast} from '../shared/pending';
-import {ruleOutbounds} from '../shared/rule';
+import {ruleOutbounds, ruleRefusal} from '../shared/rule';
 import {ruleWritten} from '../shared/ruleNotice';
 import {usePendingApply} from '../shared/usePendingApply';
 import {sectionSourceHref} from '../shared/link';
@@ -69,7 +71,7 @@ export function useServiceRules({go, query}: PageProps): ServiceRulesModel {
   const resources = useCapabilities().data?.resources;
   const available = offered(resources, 'rules', {whileLoading: false}) && offered(resources, 'config', {whileLoading: false});
   const open = new URLSearchParams(query).get('service') === 'add';
-  const config = useConfig(available && open);
+  const config = useSectionConfig(available && open);
   const rules = useRules(available && open);
   const dnsAvailable = offered(resources, 'dns_rules', {whileLoading: false});
   const dns = useDnsRules(available && open && dnsAvailable);
@@ -82,11 +84,9 @@ export function useServiceRules({go, query}: PageProps): ServiceRulesModel {
   const [outbound, setOutbound] = useState('direct');
   const [steamCn, setSteamCn] = useState(false);
   const [failure, setFailure] = useState<(PendingFailure & {id: number}) | null>(null);
-  const mounted = useRef(true);
-  useEffect(() => {
-    mounted.current = true;
-    return () => void (mounted.current = false);
-  }, []);
+  // Back can close the dialog or leave the page while an apply runs; its outcome then no longer belongs to the dialog.
+  const session = useDialogSession();
+  useEffect(() => () => session.next(), [open, session]);
   const sections = ruleOutbounds(groups.data ?? [], t).map(section => ({
     ...section,
     items: section.items.map(item => ({...item, label: outboundLabel(item.id, t)}))
@@ -94,10 +94,26 @@ export function useServiceRules({go, query}: PageProps): ServiceRulesModel {
   const stored = settings.data?.geodata;
   const preset = stored ? matchPreset({geosite: stored.geosite.urls, geoip: stored.geoip.urls}) : null;
   const held = usePendingRules().rules;
-  const draft = serviceRules({sources, rules: rules.data?.rules ?? [], dnsRules: dns.data?.request ?? [], selected, outbound, steamCn, preset, held});
+  const draft = serviceRules({
+    sources,
+    rules: rules.data?.rules ?? [],
+    dnsRules: dns.data?.request ?? [],
+    dnsFlat: dnsFlatRules(dns.data),
+    selected,
+    outbound,
+    steamCn,
+    preset,
+    held
+  });
   const loading = !config.data || !rules.data || (dnsAvailable && !dns.data) || (hasGroups && !groups.data) || (settings.loading && !settings.data);
   const stale = config.data?.generation_id !== rules.data?.generation_id || (dnsAvailable && dns.data?.generation_id !== config.data?.generation_id);
-  const refusal = !loading && (draft.refusal || !resources?.config.writable) ? t('rule.service.refused') : stale ? t('rule.stale') : null;
+  const refusal = loading
+    ? null
+    : draft.refusal || !resources?.config.writable
+      ? t(ruleRefusal(rules.data?.rules ?? [], sources))
+      : stale
+        ? t('rule.stale')
+        : null;
   const disabled = loading || !!refusal || !draft.rules.length || !sections.some(section => section.items.some(item => item.id === outbound));
   const retry = () => {
     config.refetch();
@@ -133,17 +149,24 @@ export function useServiceRules({go, query}: PageProps): ServiceRulesModel {
   const applyNow = async () => {
     if (disabled || pending.busy) return;
     setFailure(null);
+    const current = session.start();
     // Immediate batches must not remove any separately held rule's positive ID.
     const outcome = await pending.apply(draft.rules.map((rule, i) => ({...rule, id: i - draft.rules.length})));
     if (!outcome) return;
     if (!outcome.written) {
-      if (mounted.current) setFailure(current => ({id: (current?.id ?? 0) + 1, ...outcome.failure!}));
+      if (current()) setFailure(prev => ({id: (prev?.id ?? 0) + 1, ...outcome.failure!}));
       else toast(...failureToast(outcome.failure!));
       return;
     }
-    close();
-    if (outcome.failure) toast(...failureToast(outcome.failure));
-    else {
+    if (current()) close();
+    if (outcome.failure) {
+      // The rules left are held, as the failure says.
+      if (outcome.left.length) {
+        outcome.left.forEach(rule => pendingRules.add(rule));
+        pendingRules.fail(outcome.failure);
+      }
+      toast(...failureToast(outcome.failure));
+    } else {
       const notice = ruleWritten('rule.applied', t, outcome.written);
       toast('positive', notice.text, {detail: notice.detail});
     }
@@ -165,7 +188,7 @@ export function useServiceRules({go, query}: PageProps): ServiceRulesModel {
     services,
     sourceHref: sectionSourceHref(sources, 'routing'),
     dnsSkipped: draft.dnsSkipped,
-    dnsNote: draft.rules.some(rule => rule.list === 'request'),
+    dnsNote: draft.rules.some(rule => rule.list !== 'routing'),
     launch: () => {
       setFailure(null);
       setSelected([]);

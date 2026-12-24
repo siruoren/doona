@@ -1,6 +1,7 @@
 import {sourceForms} from './sourceForms';
 import {useEffect, useMemo, useRef, useState} from 'react';
 import {useT, useLang, LOCALE, formatNumber} from '../../i18n';
+import {validationBodyLimit} from '../../dae/fitsBody';
 import {useCapabilities, useConfig, useConfigEditor, useVersion, useRules, useDnsRules, useGroups} from '../../store';
 import {readGroupEntries} from '../../dae/groups';
 import {groupQuery} from '../shared/link';
@@ -10,28 +11,16 @@ import {downloadFile, isMac, toast, toastFailure, useLinked} from '../../ui/ui';
 import {allGroupNames, allUpstreamNames, fileName, restartRequired, restartSettings, unwrittenRestartSettings} from '../../dae/sources';
 import type {PageProps} from '../../shell/routes';
 import {buildHash, href, pickTab, tabQuery, within} from '../../shell/route';
-import {
-  configMetadata,
-  saveReason,
-  saveView,
-  validateReason,
-  sourceView,
-  diagnosticSummary,
-  filterDiagnostics,
-  type DiagnosticLevel,
-  diagnosticsOpen,
-  sourceMarks,
-  readOnlyBadge,
-  type DiagnosticsChoice
-} from './view';
+import {configMetadata, saveView, validateReason, sourceView, sourceMarks, readOnlyBadge, reportedDiagnostics, listedCount} from './view';
 import {diagnosticRows, type DiagnosticRow} from '../shared/diagnosticRows';
+import {diffRows} from '../shared/diff';
 import {configTabs} from './nav';
 import {useDraftGuard} from '../../shell/draft';
 import {useValidationSources} from './useValidationSources';
 import {useCompleteness} from '../../store/config';
 import {useBackgroundValidation} from './useBackgroundValidation';
 import {offered} from '../../api/capabilities';
-import {configOf, engineOf} from '../../api/engines';
+import {configOf, engineOf, type ConfigReport} from '../../api/engines';
 import {limitHint} from '../shared/limitHint';
 import type {NewSourceProps} from './useNewSource';
 export type ConfigEditor = {
@@ -60,8 +49,7 @@ function useConfigEditorController(refetch: () => unknown) {
   return {...editor, diagnostics};
 }
 
-// Keyed by source id, which is the backend's text: a plain object would answer `constructor` from its prototype.
-const noChoices: ReadonlyMap<string, DiagnosticsChoice> = new Map();
+const severity = {error: 0, warning: 1, info: 2};
 
 export function useConfigPage({go, query}: PageProps) {
   const t = useT();
@@ -81,16 +69,19 @@ export function useConfigPage({go, query}: PageProps) {
   const openSource = (sourceId: string, line: number | null) =>
     go('config', within(query, {tab: 'source', source: sourceId, line: line === null ? null : String(line)}));
   const focusLine = Number(params.get('line')) || null;
-  const sourceDiagnostics = config.data?.diagnostics ?? [];
+  const version = useVersion().data;
+  const accepted = useMemo(
+    () => (config.data ? reportedDiagnostics(configOf(version), resources?.config, config.data) : {diagnostics: [], truncated: false}),
+    [config.data, version, resources]
+  );
   const counts = useMemo(() => {
-    const all = config.data?.diagnostics ?? [];
+    const all = accepted.diagnostics;
     return {error: all.filter(d => d.level === 'error').length, warning: all.filter(d => d.level === 'warning').length};
-  }, [config.data]);
+  }, [accepted]);
   const canValidate = offered(resources, 'config_validate', {whileLoading: false}) && (resources?.config_validate.modes ?? []).includes('full');
   const configWritable = resources?.config.writable === true;
   const isComplete = useCompleteness(sources);
   // The engine names the secrets that make a source read-only.
-  const version = useVersion().data;
   const engine = useMemo(() => engineOf(version), [version]);
   const tabs = configTabs(!!engine.globalSettings, configOf(version), capabilities.data);
   const hint = capabilities.data && limitHint('config', capabilities.data, version, t, lang);
@@ -99,9 +90,8 @@ export function useConfigPage({go, query}: PageProps) {
     ? {reason: 'refused' as const, label: t('config.readOnly'), note: t(sourceNote)}
     : source && readOnlyBadge(source, configWritable, isComplete(source), engine, t, hint);
   const canWrite = !!source && !readOnly;
-  // Each source keeps the person's last open or collapse of its diagnostics, and the card reports the errors it shows
-  // for the tab, a draft's included; away from the card the tab counts the accepted configuration's.
-  const [choices, setChoices] = useState<ReadonlyMap<string, DiagnosticsChoice>>(noChoices);
+  // The card reports the errors it shows for the tab, a draft's included; away from the card the tab counts the accepted
+  // configuration's.
   const [shownErrors, setShownErrors] = useState<number | null>(null);
   const tabErrors = shownErrors ?? counts.error;
   // The Modules tab until the read says the configuration has no readable source, so the tab does not change on arrival.
@@ -116,7 +106,7 @@ export function useConfigPage({go, query}: PageProps) {
         source,
         sources,
         open: openSource,
-        diagnostics: sourceDiagnostics,
+        diagnostics: accepted.diagnostics,
         canValidate: canValidate && (source.kind === 'main' || source.kind === 'include'),
         canWrite,
         readOnly,
@@ -125,8 +115,6 @@ export function useConfigPage({go, query}: PageProps) {
         focusLine,
         generation: config.data?.generation_id ?? '',
         focusDiagnostics: params.get('tab') === 'validate',
-        diagnosticsChoice: choices.get(source.id) ?? null,
-        chooseDiagnostics: choice => setChoices(previous => new Map(previous).set(source.id, choice)),
         reportErrors: setShownErrors
       }
     : null;
@@ -163,7 +151,11 @@ export function useConfigPage({go, query}: PageProps) {
       if (source) downloadFile(fileName(source), source.content, 'text/plain;charset=utf-8');
     },
     summaryTone: counts.error ? ('err' as const) : counts.warning ? ('warn' as const) : ('ok' as const),
-    summaryText: counts.error ? t('config.errors', {n: counts.error}) : counts.warning ? t('config.warnings', {n: counts.warning}) : t('config.clean')
+    summaryText: counts.error
+      ? t('config.errors', {n: counts.error})
+      : counts.warning
+        ? t('config.warnings', {n: listedCount(counts.warning, accepted.truncated, locale)})
+        : t('config.clean')
   };
 }
 export type SourceCardProps = {
@@ -179,8 +171,6 @@ export type SourceCardProps = {
   focusLine: number | null;
   generation: string;
   focusDiagnostics: boolean;
-  diagnosticsChoice: DiagnosticsChoice | null;
-  chooseDiagnostics: (choice: DiagnosticsChoice) => void;
   reportErrors: (errors: number | null) => void;
 };
 
@@ -196,14 +186,14 @@ export function useSourceCard({
   focusLine,
   generation,
   open,
-  diagnosticsChoice,
-  chooseDiagnostics,
   reportErrors
 }: SourceCardProps) {
   const t = useT();
   const locale = LOCALE[useLang()];
-  const engine = engineOf(useVersion().data);
-  const capabilities = useCapabilities().data?.resources;
+  const version = useVersion().data;
+  const engine = engineOf(version);
+  const discovery = useCapabilities().data;
+  const capabilities = discovery?.resources;
   const routing = useRules(!!focusLine && capabilities?.rules.available === true).data;
   const dns = useDnsRules(!!focusLine && capabilities?.dns_rules.available === true).data;
   const groups = useGroups(!!focusLine && capabilities?.groups.available === true).data;
@@ -216,7 +206,7 @@ export function useSourceCard({
   // The text typed over the loaded source; null while it is unchanged. If-Match uses the draft's original digest to
   // reject changes made on disk while editing.
   const [draft, setDraft] = useState<{text: string; origin: ConfigSource} | null>(null);
-  const [found, setFound] = useState<ConfigDiagnostic[] | null>(null);
+  const [found, setFound] = useState<ConfigReport | null>(null);
   // The diagnostics of the last write the backend refused after its own check; a refusal at the HTTP level is the editor's.
   const [refusal, setRefusal] = useState<ConfigDiagnostic[] | null>(null);
   // Editable until busy; while the digest check is pending the text is not known to be whole yet.
@@ -224,7 +214,12 @@ export function useSourceCard({
   // The read-only notice shows once for this source; the card remounts when another source is chosen.
   const told = useRef(false);
   const saveErrors = editor.errorSource === source.id ? editor.diagnostics : null;
-  const shown = useMemo(() => saveErrors ?? found ?? (draft ? [] : diagnostics), [saveErrors, found, draft, diagnostics]);
+  const validation = capabilities?.config_validate;
+  const shown = useMemo(() => {
+    if (!saveErrors && found) return reportedDiagnostics(configOf(version), validation, found).diagnostics;
+    if (!saveErrors && !draft) return diagnostics;
+    return saveErrors ?? [];
+  }, [saveErrors, found, draft, diagnostics, version, validation]);
   useLinked(generation, () => setFound(null));
   const marks = useMemo(() => sourceMarks(shown, source.id, t), [shown, source.id, t]);
   const text = draft?.text ?? source.content ?? '';
@@ -251,16 +246,27 @@ export function useSourceCard({
   );
   useEffect(() => editor.cancel, [editor.cancel, guard.revision]);
   const draftText = draft?.text;
-  const candidates = useValidationSources(sources, isComplete, {id: source.id, content: text});
+  const candidates = useValidationSources(sources, isComplete, {id: source.id, content: text}, validationBodyLimit(discovery));
   useBackgroundValidation(canValidate && draftText !== undefined ? candidates : null, setFound);
-  const presentValidation = (result: Pick<ConfigValidationResult, 'valid' | 'diagnostics'>, announce = true) => {
-    setFound(result.diagnostics);
+  const checkedDraft = found !== null || saveErrors !== null;
+  const pending = dirty && !checkedDraft;
+  // Errors first, each level in the order reported.
+  const rows = useMemo(
+    () => diagnosticRows(shown, sources, locale, t, source.id).sort((a, b) => severity[a.level] - severity[b.level]),
+    [shown, sources, locale, t, source.id]
+  );
+  // The rows from before an edit stay listed until its check answers, so the editor does not move at every pause in typing.
+  const [held, setHeld] = useState<DiagnosticRow[]>([]);
+  const listed = pending && canValidate && candidates ? held : pending ? [] : rows;
+  const presentValidation = (result: Pick<ConfigValidationResult, 'valid' | 'diagnostics' | 'x-honk'>, announce = true) => {
+    setFound(result);
     // Put the cursor on the first error so the problem is on screen, not below a long file.
     const first = result.diagnostics.find(d => d.source_id === source.id && d.level === 'error' && d.line !== null);
     jumpTo(first ? first.line : null);
     const restart = restartSettings(result.diagnostics);
-    // A named setting the sent files do not contain is honk's startup downgrade, not an edit of the draft.
-    const unwritten = restart.length > 0 && unwrittenRestartSettings(restart, candidates ?? []).length === restart.length;
+    // A named setting no file contains is honk's startup downgrade, not an edit of the draft.
+    const files = sources.filter(item => item.kind === 'main' || item.kind === 'include').map(item => (item.id === source.id ? {content: text} : item));
+    const unwritten = restart.length > 0 && unwrittenRestartSettings(restart, files).length === restart.length;
     if (!result.valid)
       toast(
         'negative',
@@ -291,6 +297,20 @@ export function useSourceCard({
     guard.clear();
     setDraft(null);
   };
+  // The draft whose changes the dialog lists before they are written. Closing keeps it, so the list stays while the
+  // dialog leaves; a draft edited or kept over a new file is another object, which the dialog no longer stands for.
+  const [review, setReview] = useState<{draft: NonNullable<typeof draft>; open: boolean} | null>(null);
+  const reviewing = !!review?.open && review.draft === draft && dirty;
+  const reviewRows = useMemo(() => (review ? diffRows(review.draft.origin.content, review.draft.text, t) : []), [review, t]);
+  const closeReview = () => setReview(current => current && {...current, open: false});
+  const requestSave = () => {
+    if (draft !== null && !editor.busy && writable && !conflict) setReview({draft, open: true});
+  };
+  const confirmSave = () => {
+    if (!reviewing || conflict) return;
+    closeReview();
+    void save();
+  };
   const cancel = () => {
     editor.cancel();
     setDraft(null);
@@ -300,6 +320,7 @@ export function useSourceCard({
   // Typing back to the loaded text leaves nothing to save, so it ends the draft as a cancel does.
   const change = (value: string) => {
     editor.cancel();
+    if (!pending) setHeld(rows);
     if (value === source.content) cancel();
     else {
       setFound(null);
@@ -315,13 +336,8 @@ export function useSourceCard({
       }
     : undefined;
   const view = sourceView(source, locale, t);
-  const checkedDraft = found !== null || saveErrors !== null;
-  const rows = useMemo(() => diagnosticRows(shown, sources, locale, t, source.id), [shown, sources, locale, t, source.id]);
-  const summary = diagnosticSummary(rows);
-  const [level, setLevel] = useState<DiagnosticLevel>('all');
-  const filtered = filterDiagnostics(rows, level);
-  const pending = dirty && !checkedDraft;
-  useEffect(() => reportErrors(pending ? null : summary.errors), [reportErrors, pending, summary.errors]);
+  const errors = shown.filter(d => d.level === 'error').length;
+  useEffect(() => reportErrors(pending ? null : errors), [reportErrors, pending, errors]);
   useEffect(() => () => reportErrors(null), [reportErrors]);
   return {
     writable,
@@ -346,23 +362,18 @@ export function useSourceCard({
     note: readOnly?.note ?? t(canValidate ? 'config.editNoteValidate' : 'config.editNote'),
     refused,
     diagnostics: {
-      rows: filtered.rows,
-      errors: summary.errors,
-      warnings: summary.warnings,
-      level: filtered.level,
-      setLevel: (value: string) => setLevel(value as DiagnosticLevel),
-      levels: [
-        ['all', t('ui.allCount', {n: summary.errors + summary.warnings + summary.infos})],
-        ['error', t('config.levelErrors', {n: summary.errors})],
-        ['warning', t('config.levelWarnings', {n: summary.warnings})],
-        ['info', t('config.levelInfo', {n: summary.infos})]
-      ] satisfies Array<[DiagnosticLevel, string]>,
-      scope: dirty ? t('config.draftDiagnostics') : checkedDraft ? t('config.fileDiagnostics') : t('config.acceptedDiagnostics', {generation}),
-      scopeHelp: !dirty && !checkedDraft ? {title: t('ui.generation'), text: t('ui.generationHelp')} : undefined,
-      // One quiet line instead of the bar: a draft not checked yet, or nothing to report.
-      quiet: pending ? t('config.draftPending') : rows.length ? null : t('config.clean'),
-      open: diagnosticsOpen(summary.errorKeys, diagnosticsChoice),
-      setOpen: (open: boolean) => chooseDiagnostics({open, errorKeys: summary.errorKeys}),
+      rows: listed,
+      // What the rows belong to; without rows it stands alone.
+      caption: pending
+        ? t('config.draftPending')
+        : !rows.length
+          ? t('config.clean')
+          : dirty
+            ? t('config.draftDiagnostics')
+            : checkedDraft
+              ? t('config.fileDiagnostics')
+              : t('config.acceptedDiagnostics', {generation}),
+      captionHelp: rows.length && !dirty && !checkedDraft ? {title: t('ui.generation'), text: t('ui.generationHelp')} : undefined,
       go: (row: DiagnosticRow) => {
         if (row.action === 'jump') jumpTo(row.line);
         else if (row.action === 'open') open(row.sourceId, row.line);
@@ -379,6 +390,8 @@ export function useSourceCard({
     conflict: conflict ? t('config.changedOnDisk') : null,
     keep: () => setDraft(current => current && {...current, origin: source}),
     validate,
+    requestSave,
+    review: {isOpen: reviewing, rows: reviewRows, onCancel: closeReview, onConfirm: confirmSave},
     save,
     cancel,
     change,
@@ -395,7 +408,9 @@ export function useSourceCard({
         ? readOnly.note
         : editor.busy === 'validate'
           ? t('config.saveValidating')
-          : saveReason({busy: !!editor.busy, conflict: !!conflict}, t)
+          : !!conflict && !editor.busy
+            ? t('config.saveConflict')
+            : null
       : canValidate && !editor.busy
         ? validateReason(candidates, sources, isComplete, t)
         : null

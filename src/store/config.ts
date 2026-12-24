@@ -1,7 +1,7 @@
 import {ApiError, clientError} from '../api/error';
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
 import {getApi} from '../api/index';
-import type {ConfigSource, ConfigValidationRequest, ConfigValidationResult, OperationAccepted} from '../api/model';
+import type {ConfigRevisionList, ConfigSource, ConfigValidationRequest, ConfigValidationResult, EffectiveConfig, OperationAccepted} from '../api/model';
 import {LocalError} from '../api/error';
 import {sha256} from '../api/hash';
 import {useResource} from './resource';
@@ -11,11 +11,33 @@ import type {Api} from '../api/api';
 import type {EngineConfig} from '../api/engines';
 import {refetchAll} from './resourceCore';
 import {sourceAt} from '../dae/newSource';
+import {fitsBody, validationBodyLimit} from '../dae/fitsBody';
+import {changedSection, sectionSources} from '../dae/sections';
 import {sharedControl, useSharedControl} from './sharedControl';
+import {followSave, saveMove} from './configSaves';
 
+// What the watched configuration last read, for a hook that must not read it itself.
+const CONFIG_READ = 'config-read';
 export function useConfig(enabled = true) {
   const api = getApi();
-  return useResource({key: ['config'], every: 0, fetch: signal => api.config(signal)}, {enabled});
+  const fetch = async (signal: AbortSignal) => {
+    const config = await api.config(signal);
+    sharedControl<EffectiveConfig | undefined>(api, CONFIG_READ, undefined).set(config);
+    return config;
+  };
+  return useResource({key: ['config'], every: 0, fetch}, {enabled});
+}
+// The configuration for the screens that edit only `routing` or `dns`, with the sources `sectionSources` opens to them.
+export function useSectionConfig(enabled = true) {
+  const config = useConfig(enabled);
+  const capabilities = useCapabilities().data;
+  const {data} = config;
+  return {...config, data: useMemo(() => data && {...data, sources: sectionSources(data.sources, capabilities)}, [data, capabilities])};
+}
+// The latest revision as the last read of the watched configuration reported it.
+export function useConfigHead(config: EngineConfig | null) {
+  const [read] = useSharedControl<EffectiveConfig | undefined>(CONFIG_READ, undefined);
+  return config?.store(read)?.revision;
 }
 
 // The configuration as the backend holds it now, read past the watched resource, for a check that must see the
@@ -37,6 +59,8 @@ const VERDICTS_KEPT = 64;
 const activeSources = new Set<ReadonlySet<string>>();
 const verdictKey = (source: ConfigSource) => `${source.id}\u0000${source.content_sha256}`;
 const verdictIn = (known: Verdicts, source: ConfigSource) => {
+  // Its text is masked and never matches; only a section of it is written.
+  if (source.sectionsOnly) return true;
   const found = known.get(verdictKey(source));
   return found && found.content === source.content ? found.complete : undefined;
 };
@@ -170,12 +194,13 @@ export function useConfigEditor(refetch: () => unknown, {rethrow = false, shared
   const body = capabilities?.limits.max_json_body_bytes;
   const writeMax = capabilities?.resources.config.max_bytes;
   const validateMax = validation?.max_bytes;
+  const validateBody = validationBodyLimit(capabilities);
   const validateConfig = useCallback(
     (request: ConfigValidationRequest, signal: AbortSignal) =>
-      withinLimits({content: validateMax, body}, request.sources.map(source => source.content ?? '').join(''), request, () =>
+      withinLimits({content: validateMax, body: validateBody}, request.sources.map(source => source.content ?? '').join(''), request, () =>
         api.validateConfig(request, signal)
       ),
-    [api, validateMax, body]
+    [api, validateMax, validateBody]
   );
   const {busy, error, run, cancel} = useAction<'validate' | 'save'>({rethrow, shared});
   const [sourceId, setSourceId] = useState<string | null>(null);
@@ -198,18 +223,28 @@ export function useConfigEditor(refetch: () => unknown, {rethrow = false, shared
         run('save', async signal => {
           setSourceId(source.id);
           if (!source.writable) throw new LocalError('config.readOnly');
-          if (!(await completeSource(source))) throw new LocalError('config.incomplete');
+          if (!source.sectionsOnly && !(await completeSource(source))) throw new LocalError('config.incomplete');
           signal.throwIfAborted();
           const content = typeof candidate === 'string' ? candidate : await candidate(source.content!, request => validateConfig(request, signal));
           signal.throwIfAborted();
           if (content === null) return undefined;
-          if (canValidate && source.kind === 'main' && source.path !== '<redacted>') {
-            const check = await validateConfig({sources: [{id: source.id, path: source.path, content}], mode: 'full'}, signal);
-            signal.throwIfAborted();
-            if (!check.valid) return {diagnostics: check.diagnostics};
+          const edit = source.sectionsOnly ? changedSection(source.content, content) : null;
+          if (source.sectionsOnly && !edit) throw new LocalError('config.readOnly');
+          // The backend validates a section edit itself, against the text it holds unmasked.
+          if (!edit && canValidate && source.kind === 'main' && source.path !== '<redacted>') {
+            const sources = [{id: source.id, path: source.path, content}];
+            // A check too large to send is left to the write, which the backend validates itself.
+            if (fitsBody(sources, validateBody)) {
+              const check = await validateConfig({sources, mode: 'full'}, signal);
+              signal.throwIfAborted();
+              if (!check.valid) return {diagnostics: check.diagnostics};
+            }
           }
-          const accepted = await withinLimits({content: writeMax, body}, content, {content}, () =>
-            api.replaceConfigSource(source.id, content, etag(source.content_sha256), signal)
+          const sent = edit?.content ?? content;
+          const accepted = await withinLimits({content: writeMax, body}, sent, {content: sent}, () =>
+            edit
+              ? api.replaceConfigSection(source.id, edit.section, sent, etag(source.content_sha256), signal)
+              : api.replaceConfigSource(source.id, sent, etag(source.content_sha256), signal)
           ).catch(async error => {
             // A 409 is a change the If-Match still matched, or another write still activating: nothing was stored and
             // the validated candidate is stale, so the next attempt starts from a fresh read.
@@ -234,7 +269,7 @@ export function useConfigEditor(refetch: () => unknown, {rethrow = false, shared
           if (read?.ok === false && read.error?.name !== 'AbortError') throw new LocalError('ui.writtenNotRead');
           return {result};
         }),
-      [api, canValidate, validateConfig, writeMax, body, run, refetch]
+      [api, canValidate, validateConfig, writeMax, body, validateBody, run, refetch]
     )
   };
 }
@@ -259,23 +294,36 @@ export function useConfigRevisionAction(config: EngineConfig | null) {
   return {
     ...action,
     pending,
-    apply: (revision: number | null, replace: boolean, head: number | null | undefined) =>
+    // With `follow` the list is read once more, for the revision this activation recorded: the active one, if the head it
+    // replaced is its parent. `left` is that head's name, which the save it belongs to may only just have moved to it.
+    apply: (revision: number | null, replace: boolean, head: number | null | undefined, follow = false) =>
       action.run(revision === null ? 'import' : 'activate', async signal => {
         if (!config || sharedControl<RevisionPending | null>(api, 'config-revisions-pending', null).value) return;
         try {
           if (head !== undefined) {
             const fresh = await api.configRevisions(config, signal);
             if (fresh.active !== head) return {changed: fresh.active};
+            // Once the head is replaced, nothing leads from it to its save, so a failure here stops the switch.
+            await followSave(api, config, fresh, true, signal);
           }
-          const accepted = await (revision === null ? api.importConfig(config, replace, signal) : api.activateConfigRevision(config, revision, signal)).catch(
-            error => {
-              throw activationError(error) ?? error;
-            }
-          );
+          const accepted = await (
+            revision === null ? api.importConfig(config, replace, signal) : api.activateConfigRevision(config, revision, signal, head)
+          ).catch(error => {
+            if (revision !== null && error instanceof ApiError && error.status === 412) return null;
+            throw activationError(error) ?? error;
+          });
+          // Another write moved the head after it was read above.
+          if (!accepted) return {changed: (await api.configRevisions(config, signal)).active};
           setPending({revision, head, operation: accepted});
           const operation = await settle(api, accepted, signal);
           setPending(null);
-          return {result: finished(operation, 'reload')};
+          const result = finished(operation, 'reload');
+          const list = follow ? await api.configRevisions(config, signal).catch(() => null) : null;
+          return {
+            result,
+            recorded: list?.revisions.find(row => row.revision === list.active && row.parent === head)?.revision,
+            left: list?.revisions.find(row => row.revision === head)?.name
+          };
         } finally {
           if (getApi() === api) void refetchAll();
         }
@@ -287,10 +335,82 @@ export function useConfigRevisionAction(config: EngineConfig | null) {
         try {
           const operation = await settle(api, retained.operation, signal);
           setPending(null);
-          return {result: finished(operation, 'reload')};
+          return {result: finished(operation, 'reload'), recorded: undefined, left: undefined};
         } finally {
           if (getApi() === api) void refetchAll();
         }
+      })
+  };
+}
+
+// Two saves never share a name.
+const checkName = ({revisions}: ConfigRevisionList, name: string, revision?: number) => {
+  if (revisions.some(row => row.name === name && row.revision !== revision)) throw new LocalError('config.revisions.nameTaken');
+};
+export function useConfigNaming(config: EngineConfig | null, scope?: unknown) {
+  const api = getApi();
+  const {busy, error, run} = useAction<'rename' | 'save'>({scope});
+  // The list and the configuration are read again below, once the name is set.
+  const editor = useConfigEditor(() => undefined, {rethrow: true});
+  const act = (kind: 'rename' | 'save', action: (config: EngineConfig, signal: AbortSignal) => Promise<unknown>) =>
+    run(kind, async signal => {
+      if (!config) return false;
+      try {
+        await action(config, signal);
+        return true;
+      } finally {
+        if (getApi() === api) void refetchAll();
+      }
+    });
+  return {
+    busy: busy !== null,
+    error,
+    // A first name for a backup the running configuration came from would move on to that configuration. So the running
+    // one is saved too, as `running`, unless it belongs to a save already.
+    rename: (revision: number, name: string | null, running: string) =>
+      act('rename', async (config, signal) => {
+        const list = await api.configRevisions(config, signal);
+        const {active, revisions} = list;
+        // Without its name, the running save would take the name of the save it was made from.
+        if (!name && revision === active) {
+          const cleared = revisions.map(row => (row.revision === revision ? {...row, name: null} : row));
+          if (saveMove({active, revisions: cleared}, true)) throw new LocalError('config.revisions.nameRunning');
+        }
+        if (name) {
+          checkName(list, name, revision);
+          const unnamed = revisions.some(row => row.revision === revision && !row.name);
+          const named = revisions.map(row => (row.revision === revision ? {...row, name} : row));
+          if (unnamed && active !== revision && saveMove({active, revisions: named}, true)?.from === revision) {
+            if (!(await followSave(api, config, list, true, signal))) {
+              let free = running;
+              for (let n = 2; named.some(row => row.name === free); n++) free = `${running} ${n}`;
+              await api.renameConfigRevision(config, active!, free, signal);
+            }
+          }
+        }
+        await api.renameConfigRevision(config, revision, name, signal);
+      }),
+    // Saves the running configuration under a new name. A head that carries another save's name keeps it: the unchanged
+    // main source is written again, and the revision that records takes the new name.
+    save: (name: string) =>
+      act('save', async (config, signal) => {
+        const list = await api.configRevisions(config, signal);
+        checkName(list, name);
+        const moved = await followSave(api, config, list, false, signal);
+        let target = list.revisions.find(row => row.revision === list.active);
+        if (moved || target?.name) {
+          const fresh = await readConfigFresh(api, signal);
+          // Another client that switches meanwhile must not have its save copied or renamed.
+          if (config.store(fresh)?.revision !== list.active) throw new LocalError('config.changedMeanwhile');
+          await editor.apply(
+            fresh.sources.find(source => source.kind === 'main')!,
+            text => text
+          );
+          const {active, revisions} = await api.configRevisions(config, signal);
+          target = revisions.find(row => row.revision === active && row.parent === list.active && row.origin === 'write' && !row.name);
+        }
+        if (!target) throw new LocalError('config.changedMeanwhile');
+        await api.renameConfigRevision(config, target.revision, name, signal);
       })
   };
 }

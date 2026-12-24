@@ -1,7 +1,7 @@
 import {formatBytes} from '../../i18n/format';
 import type {Capabilities, RecorderState, RuntimeSettingField, RuntimeSettings, RuntimeSettingsPatch, GeoData, Version} from '../../api/model';
 import {engineOf} from '../../api/engines';
-import {formatList, formatNumber, type Lang, type Params, type Translator} from '../../i18n';
+import {formatList, type Lang, type Params, type Translator} from '../../i18n';
 import {href} from '../../shell/route';
 import {docsHref, type DocsAnchor} from '../shared/docs';
 import {geodataConfigurable, runtimeFieldLabels} from './nav';
@@ -80,7 +80,7 @@ export const numericAccess: Record<
   }
 };
 export const numericFields = Object.keys(numericAccess) as Numeric[];
-export function numericFieldView(id: Numeric, value: string, floor: number, ceiling: number | undefined, locale: string, t: Translator) {
+export function numericFieldView(id: Numeric, value: string, floor: number, ceiling: number | undefined, t: Translator) {
   return {
     id,
     value,
@@ -88,10 +88,7 @@ export function numericFieldView(id: Numeric, value: string, floor: number, ceil
     floor,
     ceiling,
     invalid: !/^\d+$/.test(value) || Number(value) < floor || (ceiling !== undefined && Number(value) > ceiling),
-    description:
-      ceiling === undefined
-        ? t('settings.rangeMin', {min: formatNumber(floor, locale)})
-        : t('settings.range', {min: formatNumber(floor, locale), max: formatNumber(ceiling, locale)})
+    description: ceiling === undefined ? t('settings.rangeMin', {min: floor}) : t('settings.range', {min: floor, max: ceiling})
   };
 }
 export function geodataRows(assets: GeoData['assets'], locale: string) {
@@ -120,7 +117,6 @@ export function profileView(
     result: result
       ? {
           text: t(result.key, result.params),
-          role: result.error ? ('alert' as const) : ('status' as const),
           request: result.requestId ? t('ui.requestNote', {requestId: result.requestId}) : '',
           error: !!result.error,
           id: result.id ?? 0,
@@ -130,7 +126,6 @@ export function profileView(
       : null
   };
 }
-// Shared by the profile select, Rename and Delete.
 export function runtimeApplyReason({busy, invalid}: {busy: boolean; invalid: string | null}, t: Translator): string | null {
   return !busy && invalid ? t('settings.runtimeInvalid', {field: invalid}) : null;
 }

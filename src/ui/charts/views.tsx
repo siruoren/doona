@@ -34,6 +34,8 @@ export type SeriesData = {
   legendValue?: (series: Series) => number | null | undefined;
   // The area chart draws a plot per series, for series whose scales lie apart, as download and upload.
   split?: boolean;
+  // The legend names each series' peak too.
+  peaks?: boolean;
   readings?: Array<[string, string]>;
   titles?: string[][];
   total?: string;
@@ -61,7 +63,7 @@ function periodsOf({series, timestamps, periods, titles, begun, locale}: SeriesD
   return out;
 }
 function SeriesLegend({data}: {data: SeriesData}) {
-  return <Legend series={data.series} fmt={data.fmt} widest={data.widest} value={data.legendValue} />;
+  return <Legend series={data.series} fmt={data.fmt} widest={data.widest} value={data.legendValue} peaks={data.peaks} />;
 }
 export function SeriesArea(data: SeriesData) {
   return (
@@ -218,7 +220,7 @@ export function ShareDonut(data: ShareData) {
         label={data.label}
         legendLimit={data.limit}
         total={data.rows.some(row => row.count !== null) ? data.total : '—'}
-        rows={data.rows.map(row => ({...row, text: row.value ?? row.text, value: row.count === null ? null : Math.round(row.pct), href: row.link}))}
+        rows={data.rows.map(row => ({...row, text: row.value ?? row.text, value: row.count === null ? null : row.pct, href: row.link}))}
       />
       <ShareNote data={data} />
     </>

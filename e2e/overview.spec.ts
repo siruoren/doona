@@ -1,5 +1,5 @@
 import {ApiError} from '../src/api/error';
-import {downloadText, expect, expectLoadFailures, faults, mockBackend, setAppearance, settle, test} from './fixtures';
+import {confirmApply, downloadText, expect, expectLoadFailures, faults, mockBackend, setAppearance, settle, test} from './fixtures';
 
 test('overview exports runtime and reports a failed accepted reload without success', async ({page}) => {
   const {api, handlers, requests} = await mockBackend(page);
@@ -97,7 +97,8 @@ test('overview suspend and resume follow the completed lifecycle', async ({page}
   await expect(page.locator('.rp-toast.positive')).toContainText('Suspend: Completed');
   await page.getByRole('button', {name: 'Resume', exact: true}).click();
   await expect(page.getByRole('button', {name: 'Suspend', exact: true})).toBeEnabled();
-  await expect(page.locator('.rp-toast.positive').last()).toContainText('Resume: Completed');
+  // The newest toast comes first; the one before it may still show.
+  await expect(page.locator('.rp-toast.positive').first()).toContainText('Resume: Completed');
   expect(requests.filter(request => request.method() === 'POST').map(request => new URL(request.url()).pathname)).toEqual([
     '/api/v1/operations/suspend',
     '/api/v1/operations/resume'
@@ -134,6 +135,7 @@ test('an accepted source reload respects Retry-After and retains the draft on te
   await page.keyboard.press('ControlOrMeta+A');
   await page.keyboard.insertText(draft);
   await page.locator('.rp-editor-toolbar').getByRole('button', {name: 'Apply', exact: true}).click();
+  await confirmApply(page);
   await expect(page.locator('.rp-toast.negative')).toContainText('Source reload failed');
   await expect(page.locator('.rp-toast.positive')).toHaveCount(0);
   await expect(page.locator('.cm-content')).toContainText('# keep this draft');

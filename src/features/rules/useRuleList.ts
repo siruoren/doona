@@ -1,5 +1,15 @@
 import {useEffect, useMemo, useState} from 'react';
-import {pendingRules, useCapabilities, useConfig, useFlows, useGroups, usePendingRules, useRules, useRuntimeSettings} from '../../store';
+import {
+  pendingRules,
+  useCapabilities,
+  useSectionConfig,
+  useFlows,
+  useGroups,
+  usePendingRules,
+  useRules,
+  useRuntimeSettings,
+  wantsFlowDemand
+} from '../../store';
 import {pendingView} from '../shared/pending';
 import {useApplyHeld} from '../shared/usePendingApply';
 import {useLang, useT} from '../../i18n';
@@ -7,10 +17,12 @@ import type {RoutingRule} from '../../api/model';
 import {conditionKinds} from '../../dae/groups';
 import type {PageProps} from '../../shell/routes';
 import {within} from '../../shell/route';
-import {ruleAnchor} from '../../dae/ruleText';
+import {pauseRule, resumeRule, ruleAnchor, type PausedRule} from '../../dae/ruleText';
 import {parseRuleSeed} from '../shared/link';
-import {dictionaryView, distributionView, type DictionaryView, type DistributionView} from './view';
+import {dictionaryView, distributionView, hitsCounted, pausedFor, type DictionaryView, type DistributionView} from './view';
 import {offered} from '../../api/capabilities';
+import {useMissing} from '../shared/MissingData';
+import type {Missing} from '../shared/missing';
 import {useRuleEditor, type RuleEditorModel} from './useRuleEditor';
 
 const noDictionary: DictionaryView = {rows: [], caption: null, positions: [], positionSections: [], outbounds: [], outboundSections: null};
@@ -33,6 +45,8 @@ type DictionaryCopy = {
   // Routing rules can lock their outbound with `(must)` and count their hits in flow records; DNS rules do neither.
   must: boolean;
   hits: boolean;
+  // A target that is a chain of stages gets a wider column.
+  wideTarget?: boolean;
 };
 // What the rule dictionary renders: one list with its add and remove dialogs.
 export type DictionaryModel = RuleEditorModel & {
@@ -57,6 +71,10 @@ export type DictionaryModel = RuleEditorModel & {
   openSource: (query: string) => void;
   // Each list edits a rule from its row.
   openEdit?: (id: string) => void;
+  // Pauses the rule, or resumes a paused one.
+  togglePause?: (id: string) => void;
+  // Why no flow is counted, when recording is off.
+  missing?: Missing;
 };
 export type RuleListModel = DictionaryModel & {
   kind: 'dictionary' | 'distribution';
@@ -76,7 +94,7 @@ export function useRuleList({go, query}: PageProps, simple: boolean): RuleListMo
   // The sources are read wherever the configuration is, for the links to each rule's line; only writing needs `writable`.
   const readable = dictionary && offered(resources, 'config', {whileLoading: false});
   const canWrite = readable && resources?.config.writable === true;
-  const config = useConfig(readable);
+  const config = useSectionConfig(readable);
   const retry = () => {
     config.refetch();
     rules.refetch();
@@ -87,18 +105,24 @@ export function useRuleList({go, query}: PageProps, simple: boolean): RuleListMo
   const [picked, setPicked] = useState<{landed: string | null; row: string | null}>({landed, row: landed});
   const selected = picked.landed === landed ? picked.row : landed;
   const [source, setSource] = useState('all');
+  const paused = useMemo(() => pausedFor(config.data, rules.data?.generation_id), [config.data, rules.data?.generation_id]);
   // Only one of the two views renders, so only that one is projected.
   const table = useMemo(
     () =>
       dictionary
-        ? dictionaryView(rules.data?.rules ?? [], rules.data?.generation_id, flows.data, config.data?.sources ?? [], groups.data ?? [], t, lang)
+        ? dictionaryView(rules.data?.rules ?? [], rules.data?.generation_id, flows.data, config.data?.sources ?? [], groups.data ?? [], t, lang, paused)
         : noDictionary,
-    [dictionary, rules.data, flows.data, config.data, groups.data, t, lang]
+    [dictionary, rules.data, flows.data, config.data, groups.data, t, lang, paused]
   );
-  const recorder = useRuntimeSettings(!dictionary && (resources?.runtime_settings.available ?? false)).data?.recording?.flows;
+  const recorder = useRuntimeSettings(!(dictionary && simple) && (resources?.runtime_settings.available ?? false)).data?.recording?.flows;
   const distribution = useMemo(
     () => (dictionary ? noDistribution : distributionView(flows.data, source, t, lang, recorder)),
     [dictionary, flows.data, source, t, lang, recorder]
+  );
+  const missing = useMissing(
+    'flows',
+    dictionary ? !simple && !!rules.data && !hitsCounted(resources, recorder, wantsFlowDemand(resources)) : source === 'all' && flows.data?.flows.length === 0,
+    dictionary ? t('rule.hitsSource') : undefined
   );
   // `add` prefills a new rule's condition; `edit`, which Connections links to, opens an existing rule.
   const seed = params.get('add');
@@ -109,14 +133,15 @@ export function useRuleList({go, query}: PageProps, simple: boolean): RuleListMo
   }, [managedEdit, go]);
   const edited = edit && !managedEdit ? rules.data?.rules.find(rule => rule.rule_id === edit) : undefined;
   const parsedSeed = useMemo(() => parseRuleSeed(seed), [seed]);
-  const editor = useRuleEditor<RoutingRule>({
+  const editor = useRuleEditor<RoutingRule | PausedRule>({
     canWrite,
     list: rules.data,
+    paused,
     config: config.data,
     retry,
     positions: table.positions,
     target: groups.data?.[0]?.name ?? 'direct',
-    anchor: ruleAnchor,
+    anchor: (source, rule) => ('anchor' in rule ? rule.anchor : ruleAnchor(source, rule)),
     kinds: conditionKinds,
     onClose: () => {
       // The link opened the rule table; dropping its params keeps the table rather than falling back to the simple view.
@@ -142,6 +167,7 @@ export function useRuleList({go, query}: PageProps, simple: boolean): RuleListMo
       hits: true
     },
     distribution,
+    missing,
     source,
     setSource,
     selected,
@@ -165,6 +191,14 @@ export function useRuleList({go, query}: PageProps, simple: boolean): RuleListMo
         return;
       }
       if (rule) editor.open({kind: 'edit', rule, outbound: rule.outbound ?? '', must: rule.must});
+    },
+    togglePause: (id: string) => {
+      const held = paused.find(rule => rule.rule_id === id);
+      const rule = held ?? rules.data?.rules.find(rule => rule.rule_id === id);
+      if (rule)
+        void editor.rewrite(rule, held ? resumeRule : pauseRule, held ? 'rule.resumed' : 'rule.paused', (source, rule) =>
+          'anchor' in rule ? rule.anchor : ruleAnchor(source, rule, undefined, true)
+        );
     }
   };
 }

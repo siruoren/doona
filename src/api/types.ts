@@ -175,7 +175,8 @@ export interface paths {
          *     sum of UTF-8 configuration source bytes and max_sources over the source count,
          *     including locally resolved source text in full mode; exceeding either returns
          *     413. Geodata assets do not count toward the byte limit.
-         *     The shared max_json_body_bytes limit applies independently to the HTTP body.
+         *     resources.config_validate.x-honk.max_body_bytes limits the HTTP body here, in
+         *     place of limits.max_json_body_bytes.
          *     Never echo candidate text or listener secrets in diagnostics or errors.
          */
         post: operations["validateConfig"];
@@ -576,8 +577,8 @@ export interface paths {
         };
         /**
          * Read one node and its latest typed health samples
-         * @description Returns the same projection as one entry of GET /api/v1/nodes. An unknown id
-         *     returns 404 resource_not_found.
+         * @description The list projection plus the most recent successful probes per health key,
+         *     oldest first. An unknown id returns 404 resource_not_found.
          */
         get: operations["getNode"];
         put?: never;
@@ -687,7 +688,11 @@ export interface paths {
         /** List group summaries */
         get: operations["listGroups"];
         put?: never;
-        post?: never;
+        /**
+         * Create a group in the main source
+         * @description Requires resources.groups.can_create. The request uses explicit direct node or subgroup IDs. Success follows activation and supervisor reconciliation. No operation or idempotency replay is created.
+         */
+        post: operations["createHonkGroup"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1360,6 +1365,74 @@ export interface paths {
         patch: operations["editHonkProvider"];
         trace?: never;
     };
+    "/api/v1/x-honk/nodes/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Parse share links without importing, connecting or changing configuration */
+        post: operations["previewHonkNodeLinks"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/x-honk/exit-ip": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Observe the public IP of an isolated TCP egress to a fixed HTTPS trace peer */
+        post: operations["queryHonkExitIp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/x-honk/dns/upstreams": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read effective DNS upstreams and their accepted declarations */
+        get: operations["getHonkDnsUpstreams"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/x-honk/dns/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read process-wide DNS event counts since this native API instance was created */
+        get: operations["getHonkDnsStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/x-honk/config/export": {
         parameters: {
             query?: never;
@@ -1444,6 +1517,36 @@ export interface paths {
         put?: never;
         /** Validate and activate a stored configuration revision */
         post: operations["activateHonkRevision"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/x-honk/config/sources/{source_id}/sections/{section}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Opaque ID of an accepted source. */
+                source_id: string;
+                /** @description Any other name returns 404 resource_not_found. */
+                section: "routing" | "dns";
+            };
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Replace one top-level section of a source and reload
+         * @description Replaces only the bytes of the named section in the stored source, or
+         *     appends the section when the source has none. Every other rule follows
+         *     PUT /config/sources/{source_id}, except that a source holding a listener
+         *     secret is accepted: the source's writable field does not apply. The write
+         *     must leave listener-secret declarations unchanged and add no occurrence of
+         *     a masked value.
+         */
+        put: operations["replaceHonkConfigSection"];
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1587,13 +1690,23 @@ export interface components {
                     /** @constant */
                     config_revision: "/api/v1/x-honk/config/revisions/{number}";
                     /** @constant */
+                    config_section_edit?: "/api/v1/x-honk/config/sources/{source_id}/sections/{section}";
+                    /** @constant */
                     node_share_link: "/api/v1/x-honk/nodes/{node_id}/share-link";
                     /** @constant */
+                    node_link_preview: "/api/v1/x-honk/nodes/preview";
+                    /** @constant */
                     provider_edit: "/api/v1/x-honk/providers/{provider_id}";
+                    /** @constant */
+                    dns_stats: "/api/v1/x-honk/dns/stats";
+                    /** @constant */
+                    dns_upstreams: "/api/v1/x-honk/dns/upstreams";
                     /** @constant */
                     runtime_usage: "/api/v1/x-honk/runtime/usage";
                     /** @constant */
                     runtime_mode: "/api/v1/x-honk/runtime/mode";
+                    /** @constant */
+                    exit_ip: "/api/v1/x-honk/exit-ip";
                 };
                 /** @constant */
                 version: "/api/v1/version";
@@ -1731,9 +1844,21 @@ export interface components {
                         available: boolean;
                         can_rename?: boolean;
                     };
+                    /** @description The configuration is editable; resources.config.x-honk.section_edit lists the sections. */
+                    config_section_edit?: components["schemas"]["AvailableResource"];
                     /** @description The engine can export a share link for a representable node. */
                     node_share_link: components["schemas"]["AvailableResource"];
+                    node_link_preview: {
+                        /** @constant */
+                        available: true;
+                        /** @constant */
+                        max_bytes: 65536;
+                        /** @constant */
+                        max_lines: 1024;
+                    };
                     provider_edit: components["schemas"]["AvailableResource"];
+                    dns_stats: components["schemas"]["AvailableResource"];
+                    dns_upstreams: components["schemas"]["AvailableResource"];
                     runtime_usage: {
                         available: boolean;
                         retention_days: components["schemas"]["SafeUInt"];
@@ -1743,6 +1868,29 @@ export interface components {
                         available: boolean;
                         /** @description The running engine can currently accept a mode write. */
                         writable: boolean;
+                    };
+                    exit_ip: {
+                        available: boolean;
+                        /** @constant */
+                        targets: [
+                            "node",
+                            "group"
+                        ];
+                        /** @constant */
+                        ip_versions: [
+                            "auto",
+                            "ipv4",
+                            "ipv6",
+                            "both"
+                        ];
+                        /** @constant */
+                        limits: {
+                            max_active: 4;
+                            timeout_ms: 8000;
+                            max_response_bytes: 4096;
+                            per_principal_requests_per_minute: 30;
+                            global_requests_per_minute: 30;
+                        };
                     };
                 };
                 config?: {
@@ -1763,6 +1911,20 @@ export interface components {
                      * @default false
                      */
                     create: boolean;
+                    "x-honk"?: {
+                        /**
+                         * @description The sections that can be replaced on their own. Present only when the configuration is editable.
+                         * @constant
+                         */
+                        section_edit?: [
+                            "routing",
+                            "dns"
+                        ];
+                        /** @constant */
+                        compatibility?: true;
+                        /** @constant */
+                        max_compatibility_items?: 128;
+                    };
                     /** @description Maximum UTF-8 bytes in replacement or new source content. At most limits.max_json_body_bytes minus the request envelope, which is the largest compact UTF-8 JSON encoding of the request body without its content, taking for POST the permitted path whose encoding is longest (each quotation mark or backslash in the path encodes to two bytes, so this exceeds the path's 1024-byte limit). Content that JSON escaping expands can still exceed limits.max_json_body_bytes, and that limit then applies. */
                     max_bytes?: components["schemas"]["SafeUInt"];
                     /** @description Maximum complete effective source set the engine can expose; never silently truncate it. */
@@ -1770,8 +1932,19 @@ export interface components {
                 };
                 config_validate?: {
                     available: boolean;
+                    "x-honk"?: {
+                        /**
+                         * @description Maximum JSON request body of this endpoint.
+                         * @constant
+                         */
+                        max_body_bytes?: 1048576;
+                        /** @constant */
+                        compatibility?: true;
+                        /** @constant */
+                        max_compatibility_items?: 128;
+                    };
                     modes?: components["schemas"]["ConfigValidationMode"][];
-                    /** @description Maximum total UTF-8 configuration source bytes, including locally resolved source text in full mode. Geodata assets do not count toward this limit. The shared JSON body limit applies separately. */
+                    /** @description Maximum total UTF-8 configuration source bytes, including locally resolved source text in full mode. Geodata assets do not count toward this limit. x-honk.max_body_bytes limits the JSON body separately. */
                     max_bytes?: components["schemas"]["SafeUInt"];
                     /** @description Maximum sources per validation, including local dependencies in full mode. */
                     max_sources?: components["schemas"]["SafeUInt"];
@@ -1824,6 +1997,8 @@ export interface components {
                 };
                 groups?: {
                     available: boolean;
+                    /** @description The accepted main source takes synchronous group administration. It may hold a listener secret. */
+                    can_create?: boolean;
                     /** @description PATCH /groups/{group_id}/config is implemented. A group patch is a configuration write, so true requires resources.config.writable. */
                     config_patch?: boolean;
                     selection?: boolean;
@@ -1977,6 +2152,9 @@ export interface components {
             };
         };
         EffectiveConfig: {
+            "x-honk"?: {
+                compatibility?: components["schemas"]["ConfigCompatibility"];
+            };
             /** @description Running generation whose accepted sources and diagnostics are returned. */
             generation_id: string;
             /** @description Opaque configuration revision used by Runtime.generation.config_revision and GroupSummary.config_revision; preserve without numeric parsing. */
@@ -2103,6 +2281,39 @@ export interface components {
             generation_id: string;
             /** @description Time validation completed. */
             validated_at: components["schemas"]["Timestamp"];
+            /** @description Present only for a valid full candidate, including in Recovery. */
+            "x-honk"?: {
+                compatibility: components["schemas"]["ConfigCompatibility"];
+            };
+        };
+        ConfigCompatibility: {
+            total_count: components["schemas"]["SafeUInt"];
+            skipped_count: components["schemas"]["SafeUInt"];
+            partially_applied_count: components["schemas"]["SafeUInt"];
+            /** @description Counts include all matches before truncation. */
+            truncated: boolean;
+            /** @constant */
+            max_items: 128;
+            by_source: {
+                source_id: string;
+                total_count: components["schemas"]["SafeUInt"];
+                skipped_count: components["schemas"]["SafeUInt"];
+                partially_applied_count: components["schemas"]["SafeUInt"];
+            }[];
+            items: {
+                /** @description Registered static setting path; never a user-supplied name. */
+                setting: string;
+                /** @enum {unknown} */
+                effect: "skipped" | "partially_applied";
+                code: string;
+                message: string;
+                /** @description Effective setting change under reload policy; null when the selected value matters. */
+                requires_restart_to_change: boolean | null;
+                source_id: string;
+                line: number;
+                column: number;
+                span: components["schemas"]["ConfigDiagnosticSpan"];
+            }[];
         };
         ProbeLimits: {
             max_members_per_job: number;
@@ -2326,6 +2537,15 @@ export interface components {
             ebpf: null | components["schemas"]["EbpfDetail"];
             errors: components["schemas"]["SafeError"][];
             "x-honk"?: {
+                /** @description Plane-lifetime terminal TCP admission failures on embedded bare TUN only. */
+                tcp_admission?: {
+                    pre_accept_capacity_drops: components["schemas"]["UInt64"];
+                    post_accept_budget_aborts: components["schemas"]["UInt64"];
+                };
+                /** @description Cumulative TUN output writes dropped under write pressure when TUN or bare TUN is active. */
+                tun_write_pressure_drops?: components["schemas"]["UInt64"];
+                /** @description XDP capture and queue diagnostics when the XDP datapath is active. */
+                xdp?: null | Record<string, never>;
                 /** @description Routing policy observed by the userspace packet backend. */
                 routing?: components["schemas"]["EbpfRoutingSummary"];
             };
@@ -2381,6 +2601,13 @@ export interface components {
             latency_ms: number | null;
             moving_avg_ms: number | null;
             avg10_ms: number | null;
+            stability?: {
+                /** @constant */
+                window: 10;
+                attempts: number;
+                successes: number;
+                jitter_ms: number | null;
+            };
             observed_at: components["schemas"]["Timestamp"];
             error: string | null;
         } & unknown;
@@ -2677,6 +2904,19 @@ export interface components {
             kind: "selector" | "urltest" | "loadbalance" | "fallback" | "random" | "score" | "fixed";
             native: string;
         };
+        HonkGroupCreate: {
+            name: string;
+            /** @description kind and native must be identical and one of selector, urltest, loadbalance, fallback or score. */
+            policy: components["schemas"]["GroupPolicyRequest"];
+            member_ids: string[];
+            exit?: string;
+            default_member_id?: string | null;
+            final_outbound?: string | null;
+            tolerance?: components["schemas"]["NullableSafeUInt"];
+            idle_timeout?: components["schemas"]["NullableSafeUInt"];
+            interrupt_connections?: boolean | null;
+            check_url?: null | components["schemas"]["SafeHttpUrl"];
+        };
         GroupMember: {
             id: string;
             name: string;
@@ -2959,6 +3199,85 @@ export interface components {
         };
         /** @enum {string} */
         ProbeKind: "tcp_connect" | "http" | "dns";
+        HonkDeclarationSource: {
+            source_id: string;
+            content_sha256: string;
+            span: components["schemas"]["ConfigDiagnosticSpan"];
+        };
+        HonkNodeLinkPreview: {
+            importable_count: number;
+            skipped_count: number;
+            warnings_truncated: boolean;
+            importable: {
+                line: number;
+                name: string;
+                protocol: string;
+                warnings: string[];
+            }[];
+            skipped: {
+                line: number;
+                /** @enum {string} */
+                code: "config-parse" | "unknown-protocol" | "invalid-config-value" | "removed-vless-mode" | "unsupported-vless-parameter" | "duplicate-vless-parameter" | "unsupported-wireguard-peers";
+                /** @description Static schema path of the failing setting. Omitted for whole-link errors or paths containing ordinals. */
+                field?: string;
+            }[];
+        };
+        HonkDnsUpstreams: {
+            generation_id: string;
+            upstreams: {
+                name: string;
+                /** @enum {unknown} */
+                scheme: "udp" | "tcp" | "tls" | "https" | "h3" | "quic";
+                host: string | null;
+                port: number | null;
+                path_present: boolean;
+                source: null | components["schemas"]["HonkDeclarationSource"];
+            }[];
+        };
+        HonkDnsStats: {
+            observed_at: components["schemas"]["Timestamp"];
+            counter_since: components["schemas"]["Timestamp"];
+            counters: {
+                [key: string]: components["schemas"]["UInt64"];
+            };
+        };
+        /**
+         * @default auto
+         * @enum {string}
+         */
+        HonkExitIpVersion: "auto" | "ipv4" | "ipv6" | "both";
+        HonkExitIpRow: {
+            ip: components["schemas"]["IpAddress"] | null;
+            /** Format: uuid */
+            resolved_node_id: string | null;
+            /** Format: uri */
+            target: string;
+            /** @enum {unknown} */
+            error: null | "target_ambiguous" | "target_blocked" | "protocol_unsupported" | "timeout" | "cancelled" | "local_refusal" | "dial_failed" | "tls_failed" | "http_failed" | "http_status_rejected" | "redirect_rejected" | "response_too_large" | "invalid_trace";
+            socket_error: components["schemas"]["HonkSocketError"] | null;
+        };
+        HonkExitIpResult: {
+            observed_at: components["schemas"]["Timestamp"];
+            target: components["schemas"]["SingleProbeTarget"];
+            ip_version: components["schemas"]["HonkExitIpVersion"];
+            ipv4: null | components["schemas"]["HonkExitIpRow"];
+            ipv6: null | components["schemas"]["HonkExitIpRow"];
+        };
+        HonkSocketError: {
+            dialed_ip: components["schemas"]["IpAddress"];
+            /** @enum {string} */
+            os_error: "permission_denied" | "network_unreachable" | "host_unreachable";
+        };
+        SingleProbeTarget: components["schemas"]["NodeProbeTarget"] | components["schemas"]["GroupProbeTarget"];
+        NodeDetail: components["schemas"]["Node"] & {
+            health?: (components["schemas"]["HealthObservation"] & {
+                /** @description Successful latency samples for this key in retention order, oldest first; not a failure log. */
+                history: {
+                    observed_at: components["schemas"]["Timestamp"];
+                    latency_ms: number;
+                }[];
+            })[];
+        };
         ProbeTarget: components["schemas"]["NodeProbeTarget"] | components["schemas"]["GroupProbeTarget"];
         NodeProbeTarget: {
             /** @constant */
@@ -2999,6 +3318,8 @@ export interface components {
             latency_ms: number | null;
             health_updated: boolean;
             error: string | null;
+            /** @description Physical first-hop socket failure when known; null otherwise. */
+            socket_error?: null | components["schemas"]["HonkSocketError"];
             observed_at: components["schemas"]["Timestamp"];
         } & unknown;
         ProbeResult: {
@@ -5593,7 +5914,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Node"];
+                    "application/json": components["schemas"]["NodeDetail"];
                 };
             };
             400: components["responses"]["BadRequest"];
@@ -5755,6 +6076,44 @@ export interface operations {
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
             413: components["responses"]["TooLarge"];
+        };
+    };
+    createHonkGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["HonkGroupCreate"];
+            };
+        };
+        responses: {
+            /** @description Committed group detail */
+            201: {
+                headers: {
+                    Location: string;
+                    "Cache-Control": components["headers"]["NoStore"];
+                    "X-Content-Type-Options": components["headers"]["NoSniff"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Group"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Conflict"];
+            412: components["responses"]["ErrorResponseCommon"];
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
         };
     };
     getGroup: {
@@ -7167,6 +7526,159 @@ export interface operations {
             503: components["responses"]["Unavailable"];
         };
     };
+    previewHonkNodeLinks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description Newline-separated share links. Blank lines count toward the 1024 physical-line limit but produce no row. The entire JSON body is limited to 65536 bytes. */
+                    text: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Safe names, fixed diagnostic codes and optional static setting paths. Warnings never disqualify an otherwise valid link. */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    "X-Content-Type-Options": components["headers"]["NoSniff"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HonkNodeLinkPreview"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["Unprocessable"];
+            429: components["responses"]["RateLimited"];
+        };
+    };
+    queryHonkExitIp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    target: components["schemas"]["SingleProbeTarget"];
+                    ip_version?: components["schemas"]["HonkExitIpVersion"];
+                };
+            };
+        };
+        responses: {
+            /** @description Per-family observations, including failed and partially successful queries */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    "X-Content-Type-Options": components["headers"]["NoSniff"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HonkExitIpResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            429: components["responses"]["RateLimited"];
+            /** @description The engine is not ready, is draining, or already has four active exit IP queries. */
+            503: {
+                headers: {
+                    "Retry-After"?: number;
+                    "Cache-Control": components["headers"]["NoStore"];
+                    "X-Content-Type-Options": components["headers"]["NoSniff"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "error": {
+                     *         "code": "service_unavailable",
+                     *         "message": "Exit IP query unavailable",
+                     *         "details": null
+                     *       },
+                     *       "request_id": "request-exit-ip-1"
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ErrorResponse"] & {
+                        error?: {
+                            /** @constant */
+                            code?: "service_unavailable";
+                        };
+                    };
+                };
+            };
+        };
+    };
+    getHonkDnsUpstreams: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective upstreams in name order from one generation, without paths, userinfo or query strings */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    "X-Content-Type-Options": components["headers"]["NoSniff"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HonkDnsUpstreams"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+        };
+    };
+    getHonkDnsStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Independently sampled counter deltas unaffected by configuration reloads */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["NoStore"];
+                    "X-Content-Type-Options": components["headers"]["NoSniff"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HonkDnsStats"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            413: components["responses"]["TooLarge"];
+            429: components["responses"]["RateLimited"];
+        };
+    };
     exportHonkConfig: {
         parameters: {
             query?: {
@@ -7359,6 +7871,59 @@ export interface operations {
             413: components["responses"]["TooLarge"];
             415: components["responses"]["UnsupportedMediaType"];
             422: components["responses"]["Unprocessable"];
+            429: components["responses"]["RateLimited"];
+            503: components["responses"]["Unavailable"];
+        };
+    };
+    replaceHonkConfigSection: {
+        parameters: {
+            query?: never;
+            header: {
+                /**
+                 * @description Evaluated as RFC 9110 §13.1.1 defines; see Conditional requests in the error contract.
+                 * @example "d1f62f00c6da9ec33956e66b8cc3b4670f164556fc12453193904af23451dec1"
+                 */
+                "If-Match": components["parameters"]["IfMatch"];
+                /**
+                 * @description Replay key for this operation, scoped to the running instance, caller,
+                 *     method and path. A byte-identical body returns the original response; a
+                 *     different body returns 409 idempotency_conflict. Only operations that list
+                 *     this header replay.
+                 */
+                "Idempotency-Key"?: components["parameters"]["IdempotencyKey"];
+            };
+            path: {
+                /** @description Opaque ID of an accepted source. */
+                source_id: string;
+                /** @description Any other name returns 404 resource_not_found. */
+                section: "routing" | "dns";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description The complete section, header and braces included. Only whitespace may surround it, and it is dropped. */
+                    content: string;
+                };
+            };
+        };
+        responses: {
+            202: components["responses"]["OperationAccepted"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            /** @description Editing is disabled, or a listener-secret guard refuses the edit. A stored section that holds a masked value returns details.reason listener_secret_in_content. */
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            /** @description state_conflict with details.reason declared_more_than_once when the source declares the section more than once, or without a reason when the configuration changed during the write; idempotency_conflict when an Idempotency-Key is reused with different bytes. */
+            409: components["responses"]["Conflict"];
+            /** @description stale_revision; the condition does not match the stored source bytes. */
+            412: components["responses"]["ErrorResponseCommon"];
+            413: components["responses"]["TooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            /** @description Content is not exactly one section of the requested name (details.field is content), or full validation of the edited configuration failed. Nothing is stored. */
+            422: components["responses"]["Unprocessable"];
+            428: components["responses"]["PreconditionRequired"];
             429: components["responses"]["RateLimited"];
             503: components["responses"]["Unavailable"];
         };

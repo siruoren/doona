@@ -1,6 +1,6 @@
 import {freshBackend} from './getting-started';
 import type {Locator} from '@playwright/test';
-import {editorText, box, loadingState} from './fixtures';
+import {confirmApply, editorText, box, grantClipboard, loadingState} from './fixtures';
 import {expect, expectFittedGroupTags, fulfillStream, loadCatalogues, mockBackend, query, settle, test, moreAction, moreItem} from './fixtures';
 import {createMockApi} from '../mock';
 import {ApiError} from '../src/api/error';
@@ -108,6 +108,77 @@ test('a share link becomes an inline node and can be removed again', async ({pag
   // The management write landed in the main source as a new generation.
   await page.locator('.rp-nav[href="#/config"]').click();
   await expect(page.locator('.rp-toolbar:visible').first()).toContainText('42');
+});
+
+test('a pasted WireGuard configuration fills the fields and adds the node', async ({page}) => {
+  const key = (letter: string) => `${letter.repeat(42)}A=`;
+  const {api, handlers, requests} = await mockBackend(page);
+  handlers['POST nodes'] = request => api.createNode(request.postDataJSON());
+  await page.goto('/#/nodes?provider=inline');
+  await page.getByRole('button', {name: 'Add node', exact: true}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('tab', {name: 'Manual'}).click();
+  await dialog.getByRole('button', {name: 'Protocol'}).click();
+  await page.getByRole('option', {name: 'WireGuard', exact: true}).click();
+  await dialog.getByLabel('Name').fill('wg-01');
+  await dialog
+    .getByLabel('WireGuard configuration')
+    .fill(`[Interface]\nPrivateKey = ${key('a')}\nAddress = 172.16.0.2/32\n[Peer]\nPublicKey = ${key('b')}\nEndpoint = wg.example.com:51820`);
+  await expect(dialog.getByLabel('Server address')).toHaveValue('wg.example.com');
+  await dialog.getByRole('button', {name: 'Add', exact: true}).click();
+  await expect(page.locator('.rp-toast.positive', {hasText: 'wg-01 added'})).toBeVisible();
+  expect(requests.find(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/nodes')!.postDataJSON()).toEqual({
+    name: 'wg-01',
+    link: `wireguard://${encodeURIComponent(key('a'))}@wg.example.com:51820?publickey=${encodeURIComponent(key('b'))}&address=172.16.0.2%2F32#wg-01`
+  });
+});
+
+test("honk's reading of pasted links says which lines import and why the others are skipped, before anything is added", async ({page}) => {
+  const {requests} = await mockBackend(page);
+  await page.goto('/#/nodes?provider=inline');
+  await page.getByRole('button', {name: 'Add node', exact: true}).click();
+  const dialog = page.getByRole('dialog');
+  const input = dialog.getByLabel('Node link', {exact: true});
+  await input.fill('vless://uuid@example.com:443#hk-03');
+  await expect(dialog.getByText('Will import', {exact: true})).toBeVisible();
+  await input.fill('vless://uuid@example.com:443#hk-03\nnot a link\nfoo://example.com');
+  await expect(dialog.getByText('1 to import, 2 skipped', {exact: true})).toBeVisible();
+  const preview = dialog.getByRole('grid', {name: 'Node links'});
+  await expect(preview.getByRole('row').nth(1)).toContainText('hk-03');
+  await expect(preview.getByRole('row').nth(2)).toContainText('Link cannot be read');
+  await expect(preview.getByRole('row').nth(3)).toContainText('Unknown protocol');
+  expect(requests.filter(request => request.method() === 'POST' && request.url().endsWith('/x-honk/nodes/preview')).length).toBeGreaterThan(0);
+  expect(requests.some(request => request.method() === 'POST' && new URL(request.url()).pathname === '/api/v1/nodes')).toBe(false);
+});
+
+test("a backend without honk's link preview lists the lines the dialog reads itself", async ({page}) => {
+  const {requests, capabilities} = await mockBackend(page);
+  (capabilities.extensions!['x-honk'] as {node_link_preview: {available: boolean}}).node_link_preview.available = false;
+  await page.goto('/#/nodes?provider=inline');
+  await page.getByRole('button', {name: 'Add node', exact: true}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByLabel('Node link', {exact: true}).fill('vless://uuid@example.com:443#hk-03\nwrong://host');
+  await expect(dialog.getByText('Excluded: 1', {exact: true})).toBeVisible();
+  await expect(dialog.getByRole('grid', {name: 'Node links'}).getByRole('row').nth(2)).toContainText('Invalid link');
+  await expect(dialog.getByText('to import,')).toHaveCount(0);
+  expect(requests.some(request => request.url().endsWith('/x-honk/nodes/preview'))).toBe(false);
+});
+
+test("a node's share link is copied from its row menu, where the backend offers it", async ({page}) => {
+  await grantClipboard(page);
+  await page.goto('/#/nodes?provider=inline');
+  const row = rows(page.locator('.rp-table').first()).filter({hasText: 'hk-01'});
+  const item = page.getByRole('menuitem', {name: 'Copy share link', exact: true});
+  await row.click({button: 'right'});
+  await item.click();
+  await expect(page.locator('.rp-toast.positive', {hasText: 'Copied'})).toBeVisible();
+  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('vless://demo@hk-01.example.net:443#hk-01');
+  const {capabilities} = await mockBackend(page);
+  (capabilities.extensions!['x-honk'] as {node_share_link: {available: boolean}}).node_share_link.available = false;
+  await page.reload();
+  await row.click({button: 'right'});
+  await expect(page.getByRole('menuitem', {name: 'Copy name', exact: true})).toBeVisible();
+  await expect(item).toHaveCount(0);
 });
 
 test('a proxy chain is added from its hops, shown with them, edited and removed as text', async ({page}) => {
@@ -739,6 +810,37 @@ test('node details list multiple probe kinds with when each was tested, and hide
   await expect(details.locator('.rp-kv > div').filter({has: page.getByText('Last tested', {exact: true})})).toContainText(/ago|now|in \d+ (seconds?|minutes?)/);
 });
 
+test("a node's details show how many of its last probes answered, their jitter and its recent latency", async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  const {requests} = await mockBackend(page);
+  await page.goto('/#/nodes?provider=inline');
+  await page.getByRole('rowheader', {name: 'hk-01', exact: true}).click();
+  const details = page.getByRole('region', {name: 'Node details', exact: true});
+  await expect(details.locator('.rp-kv > div').filter({hasText: /^Stability/})).toContainText('9 / 10');
+  await expect(details.locator('.rp-kv > div').filter({hasText: /^Jitter/})).toContainText(/\d+(\.\d+)? ms/);
+  await expect(details.getByText('Recent latency', {exact: true})).toBeVisible();
+  expect(requests.some(request => new URL(request.url()).pathname === '/api/v1/nodes/hk-01')).toBe(true);
+});
+
+test("a backend that reports neither stability nor recent latency leaves a node's details as they were", async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  const {api, handlers} = await mockBackend(page);
+  handlers['GET nodes/hk-01'] = async () => {
+    const node = structuredClone(await api.node('hk-01')) as unknown as {health: Array<Record<string, unknown>>};
+    for (const row of node.health) {
+      delete row.stability;
+      delete row.history;
+    }
+    return node as never;
+  };
+  await page.goto('/#/nodes?provider=inline');
+  await page.getByRole('rowheader', {name: 'hk-01', exact: true}).click();
+  const details = page.getByRole('region', {name: 'Node details', exact: true});
+  await expect(details.getByText('Node source', {exact: true})).toBeVisible();
+  await expect(details.getByText('Stability', {exact: true})).toHaveCount(0);
+  await expect(details.getByText('Recent latency', {exact: true})).toHaveCount(0);
+});
+
 test('a node shows its traffic in the table and its counters in its details', async ({page}) => {
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto('/#/nodes?provider=inline');
@@ -894,6 +996,14 @@ test('a probe toast names its reason in words, never as a backend code', async (
   await expect(page.locator('.rp-toast')).not.toContainText(['probe_failed']);
 });
 
+test('a failed probe toast says why the first hop could not be reached', async ({page}) => {
+  const socket_error = {dialed_ip: '203.0.113.5', os_error: 'host_unreachable' as const};
+  await udpOnlyNode(page, row => ({...row, state: 'unavailable', latency_ms: null, error: 'probe_failed', socket_error}));
+  await page.goto('/#/nodes?provider=inline');
+  await page.getByRole('button', {name: 'Test hk-01', exact: true}).click();
+  await expect(page.locator('.rp-toast.negative')).toContainText('hk-01: unreachable, host unreachable (203.0.113.5)');
+});
+
 test('an unknown probe result gives its reason in words', async ({page}) => {
   await udpOnlyNode(page, row => ({...row, state: 'unknown', latency_ms: null, error: 'deadline'}));
   await page.goto('/#/nodes?provider=inline');
@@ -1015,6 +1125,7 @@ test('a subscription refresh interval is written into the configuration', async 
     )
   );
   await page.getByRole('button', {name: 'Apply', exact: true}).click();
+  await confirmApply(page);
   await expect(page.locator('.rp-toast.positive')).toContainText('configuration reloaded');
   await page.goto('/#/nodes?tab=list');
   const sources = sourceCards(page);
@@ -1451,7 +1562,7 @@ test('adding a node to a group opens its staged editor on the policies page', as
     .getByRole('button', {name: 'Node actions', exact: true})
     .click();
   const menu = page.getByRole('menu', {name: 'Node actions', exact: true});
-  await expect(menu.getByRole('menuitem')).toHaveText(['Edit…', 'Probe with options…', 'Add to group', 'Change flag…']);
+  await expect(menu.getByRole('menuitem')).toHaveText(['Edit…', 'Probe with options…', 'Add to group', 'Change flag…', 'Copy share link']);
   await menu.getByRole('menuitem', {name: 'Add to group', exact: true}).click();
   const submenu = page.getByRole('menu', {name: 'Add to group', exact: true});
   await expect(submenu.locator('[slot=description]')).toHaveCount(0);
@@ -2239,7 +2350,9 @@ test('QUIC nodes fall back to HTTP once and omit TCP connect from options', asyn
 
 test('pastes several node links and keeps a failed line for retry on a phone', async ({page}) => {
   await page.setViewportSize({width: 390, height: 844});
-  const {api, handlers} = await mockBackend(page);
+  const {api, handlers, capabilities} = await mockBackend(page);
+  // A backend without honk's link preview, as dae: the dialog lists the lines it reads itself.
+  (capabilities.extensions!['x-honk'] as {node_link_preview: {available: boolean}}).node_link_preview.available = false;
   let refuse = true;
   handlers['POST nodes'] = request => {
     const body = request.postDataJSON();
@@ -2278,7 +2391,7 @@ test('pastes several node links and keeps a failed line for retry on a phone', a
   await dialog.getByRole('button', {name: 'Add', exact: true}).click();
   await expect(page.locator('.rp-toast')).toContainText('Added 1, failed 1');
   await expect(dialog.getByLabel('Node link', {exact: true})).toHaveValue('vless://uuid@example.com:443#batch-second');
-  await expect(dialog.locator('.rp-field-error')).toContainText('Link refused');
+  await expect(dialog.getByRole('alert')).toContainText('Link refused');
   await dialog.getByRole('button', {name: 'Add', exact: true}).click();
   await expect(dialog).toHaveCount(0);
   await expect(nodeRows(page).filter({hasText: 'batch-'})).toHaveCount(2);

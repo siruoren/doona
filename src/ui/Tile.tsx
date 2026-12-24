@@ -1,22 +1,12 @@
 import type {ReactNode} from 'react';
-import {Link as RLink} from 'react-aria-components';
 import ListBulleted from './icons/ListBulleted';
 import {useT} from '../i18n';
 import {cx} from './cx';
+import {Link} from './Link';
 import {TextTooltip} from './Tooltip';
 import {NodeName} from './NodeName';
 import {Badge} from './Badge';
-import {TileHead, type TileHeader} from './Card';
 
-// A tile that opens a page; `tile` captions it with its label.
-export function CardLink({href, label, tile, children}: {href: string; label: string; tile?: Omit<TileHeader, 'kind'>; children: ReactNode}) {
-  return (
-    <RLink href={href} aria-label={label} className="rp-card rp-card-link">
-      {tile && <TileHead {...tile} kind="metric" label={label} />}
-      {children}
-    </RLink>
-  );
-}
 // A metric tile's body: its value, then its sparkline or the `status` that takes its place, side by side or stacked as
 // its dashboard row lays out its tiles (see packSection). `facts`, the sparkline's statistics, follow it and show only
 // on a wide dashboard card (see dashboard.css). `children` stand in for all of them until the value is known.
@@ -50,6 +40,10 @@ export function ValueTile({
     </div>
   );
 }
+// A value tile's figure; a measured latency takes its tone.
+export function TileFigure({tone, children}: {tone?: 'ok' | 'warn' | 'err'; children: ReactNode}) {
+  return <span className={cx('rp-big', tone && `ms ${tone}`)}>{children}</span>;
+}
 // A value tile's lines of caption text in its sparkline's place and box, each one line that ellipsises.
 export function TileNote({children}: {children: ReactNode}) {
   return <span className="rp-tile-note">{children}</span>;
@@ -78,9 +72,9 @@ export function RuleRef({expression, href, tooltip, className}: {expression: str
         {expression}
       </TextTooltip>
       {href && (
-        <RLink href={href} className="rp-btn quiet icon rp-rule-link" aria-label={t('ui.openRule', {rule: expression})}>
+        <Link appearance="button" quiet icon className="rp-rule-link" href={href} label={t('ui.openRule', {rule: expression})}>
           <ListBulleted />
-        </RLink>
+        </Link>
       )}
     </>
   );

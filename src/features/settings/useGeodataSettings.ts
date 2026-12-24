@@ -3,7 +3,7 @@ import type {GeoDataSettingsPatch} from '../../api/model';
 import {useCapabilities, useGeodata, useGroups, useRuntimeSettings, useVersion} from '../../store';
 import {offered} from '../../api/capabilities';
 import {useNow} from '../../ui/clock';
-import {LOCALE, formatList, formatNumber, useLang, useT} from '../../i18n';
+import {LOCALE, formatList, useLang, useT} from '../../i18n';
 import {toast, toastErrorDetail} from '../../ui/ui';
 import {announceGeodataUpdate, docsAction, geodataDocs} from '../shared/geodataUpdate';
 import {geodataKinds, geodataPresets, matchPreset, type GeodataPreset, type GeodataPresetId, type GeodataUrls} from '../../dae/geodata';
@@ -49,9 +49,9 @@ export function useGeodataSettings() {
   const [pending, setPending] = useState<GeoDataSettingsPatch>(null);
   const [custom, setCustom] = useState<GeodataUrls | null>(null);
   const [routeChoice, setRouteChoice] = useState<Route | null>(null);
-  // A preset lacking categories the rules use, waiting for confirmation; the shown source stays as it was.
   // Removing every override waits for confirmation, since it also drops the values the configuration file named.
   const [resetting, setResetting] = useState(false);
+  // A preset lacking categories the rules use, waiting for confirmation; the shown source stays as it was.
   const [lacking, setLacking] = useState<{preset: GeodataPreset; codes: string} | null>(null);
   const busy = settings.busy || geodata.busy;
   const canUpdate = !!caps.data?.resources.geodata.can_update;
@@ -218,7 +218,7 @@ export function useGeodataSettings() {
                       setCustom({...custom, [kind]: values});
                     }
                   : undefined;
-              const label = t('settings.geodataUrlLabel', {kind, n: formatNumber(index + 1, locale)});
+              const label = t('settings.geodataUrlLabel', {kind, n: index + 1});
               return {
                 up: swap(index - 1),
                 down: swap(index + 1),

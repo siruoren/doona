@@ -7,9 +7,9 @@ import {features, navAvailable} from '../registry';
 import type {RoutePath} from '../routes';
 import type {Engine, EngineConfig} from '../../api/engines';
 import {parseHash, within} from '../route';
-import {dnsRuleTarget} from '../../dae/ruleText';
+import {dnsPipelineLists, dnsPipelineParts, dnsRuleTarget} from '../../dae/ruleText';
 import {settingGroups, type SettingsSection} from '../../dae/settings';
-import {dnsTabs} from '../../features/dns/nav';
+import {dnsTabs} from '../../features/shared/dnsNav';
 import {rulesTabs, rulesTargets} from '../../features/rules/nav';
 import {flowsTabs} from '../../features/flows/nav';
 import {geodataConfigurable, runtimeFieldLabels, settingsCardList, settingsFields} from '../../features/settings/nav';
@@ -64,7 +64,7 @@ export function pageEntries(capabilities: Capabilities | undefined, t: Translato
     ...nodesTabs(resources).map(tab => ({path: 'nodes' as const, params: {tab: tab.id}, titleKey: tab.titleKey})),
     ...flowsTabs(resources).map(tab => ({path: 'flows' as const, params: {tab: tab.id}, titleKey: tab.titleKey})),
     ...rulesTabs(resources).map(tab => ({path: 'rules' as const, params: {tab: tab.id}, titleKey: tab.titleKey})),
-    ...dnsTabs(resources).map(tab => ({path: 'dns' as const, params: {tab: tab.id}, titleKey: tab.titleKey})),
+    ...dnsTabs(capabilities).map(tab => ({path: 'dns' as const, params: {tab: tab.id}, titleKey: tab.titleKey})),
     ...configTabs(hasGlobal, config, capabilities).map(tab => ({path: 'config' as const, params: {tab: tab.id}, titleKey: tab.titleKey, aliases: tab.aliases})),
     ...settingsCardList(resources).map(card => ({path: 'settings' as const, params: {card: card.id}, titleKey: card.titleKey, aliases: card.aliases}))
   ];
@@ -190,18 +190,23 @@ export function ruleEntries(rules: RuleList | undefined, lang: Lang): SearchEntr
 // A hit selects its rule in its list on the DNS tab.
 export function dnsRuleEntries(rules: DnsRuleList | undefined, lang: Lang, t: Translator): SearchEntry[] {
   const lists = [
-    {id: 'request', list: rules?.request ?? [], title: t('rule.dns.request')},
-    {id: 'response', list: rules?.response ?? [], title: t('rule.dns.response')}
+    {id: 'request', list: (rules?.request ?? []).map(rule => ({...rule, target: dnsRuleTarget(rule)})), title: t('rule.dns.request')},
+    {id: 'response', list: (rules?.response ?? []).map(rule => ({...rule, target: dnsRuleTarget(rule)})), title: t('rule.dns.response')},
+    ...dnsPipelineLists(rules).map(({id, titleKey, resolver, rules}) => ({
+      id,
+      list: rules.map(rule => ({...rule, target: dnsPipelineParts(rule).target})),
+      title: t(titleKey, {name: resolver})
+    }))
   ];
   return lists.flatMap(({id, list, title}) =>
     list
       .filter(rule => rule.kind === 'rule')
       .map(rule =>
         entry(
-          [rule.expression, dnsRuleTarget(rule)],
+          [rule.expression, rule.target],
           `dns-rule:${rule.rule_id}`,
           rule.expression,
-          `${title} #${formatNumber(rule.index + 1, LOCALE[lang])} → ${dnsRuleTarget(rule)}`,
+          `${title} #${formatNumber(rule.index + 1, LOCALE[lang])} → ${rule.target}`,
           'rules',
           within('', {tab: 'dns', list: id, rule: rule.rule_id})
         )

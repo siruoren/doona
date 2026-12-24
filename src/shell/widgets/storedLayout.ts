@@ -1,13 +1,9 @@
 import {useSyncExternalStore} from 'react';
-// What a save did: wrote the layout, kept the one it was given, could not write it (the session keeps it until the
-// tab closes), or found the stored layout changed in another tab since `base` and wrote nothing.
+// What a save did: wrote the layout, kept the one it was given, could not write it (the session keeps an update until
+// the tab closes; a whole layout stays with the editor it came from, as its unsaved draft), or found the stored layout
+// changed in another tab since `base` and wrote nothing.
 export type Saved = 'saved' | 'unchanged' | 'failed' | 'conflict';
-export function storedLayout<Layout extends {version: number}>(
-  key: string,
-  parse: (value: unknown) => Layout,
-  defaults: () => Layout,
-  migrate?: (layout: Layout, absent: boolean, persist: (layout: Layout) => boolean) => Layout
-) {
+export function storedLayout<Layout extends {version: number}>(key: string, parse: (value: unknown) => Layout, defaults: () => Layout) {
   let cached: Layout | undefined;
   let lastStored: string | null | undefined;
   // The session's layout has not reached storage yet: the last write failed, so the same layout given again writes.
@@ -20,7 +16,6 @@ export function storedLayout<Layout extends {version: number}>(
       try {
         lastStored = localStorage.getItem(key);
         cached = parse(JSON.parse(lastStored ?? 'null'));
-        if (migrate) cached = migrate(cached, lastStored === null, persist);
       } catch {
         cached = defaults();
       }
@@ -51,8 +46,9 @@ export function storedLayout<Layout extends {version: number}>(
     // An update that keeps the layout it was given writes nothing and re-renders nobody, once it is stored.
     if (layout === cached && !unwritten) return 'unchanged';
     const changed = layout !== cached;
-    cached = layout;
     const written = persist(layout);
+    if (!written && changed && typeof update !== 'function') return 'failed';
+    cached = layout;
     unwritten = !written;
     if (changed) listeners.forEach(notify => notify());
     return written ? 'saved' : 'failed';
@@ -67,17 +63,19 @@ export function storedLayout<Layout extends {version: number}>(
       return false;
     }
   }
-  function subscribe(notify: () => void) {
-    listeners.add(notify);
-    const sync = (event: StorageEvent) => {
+  // Another tab's change counts even while no page shows the layout.
+  if (typeof window !== 'undefined')
+    window.addEventListener('storage', event => {
       if (event.key !== key && event.key !== null) return;
       cached = undefined;
-      notify();
-    };
-    addEventListener('storage', sync);
+      listeners.forEach(notify => notify());
+    });
+  function subscribe(notify: () => void) {
+    listeners.add(notify);
+    // A page kept while hidden subscribes again when it shows, still drawn from the layout it was left with.
+    notify();
     return () => {
       listeners.delete(notify);
-      removeEventListener('storage', sync);
     };
   }
   return {read, save, useLayout: () => useSyncExternalStore(subscribe, read)};

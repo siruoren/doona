@@ -1,20 +1,30 @@
-import type {Capabilities} from '../../src/api/model';
+import type {Capabilities, HonkResources} from '../../src/api/model';
 import {observedAt} from './clock';
 import {eventKinds, logLevels} from '../../src/api/selectors';
+const compatibility = {compatibility: true, max_compatibility_items: 128} as const;
 const extensions = {
   'x-honk': {
     config_export: {available: true},
     config_import: {available: true, replace_required: true},
     config_revisions: {available: true, can_activate: true, max_revisions: 50},
+    config_section_edit: {available: true},
+    node_share_link: {available: true},
     // The mock serves none of these yet; the contract requires each to be reported.
     config_revision: {available: false},
-    node_share_link: {available: false},
     provider_edit: {available: false},
     runtime_mode: {available: false, writable: false},
     runtime_usage: {available: true, retention_days: 90},
-    // embed-v2, temporary until the contract carries it (src/api/embedv2.ts).
-    exit_ip: {available: true}
-  }
+    // embed-v2 (honk feat/embed-v2).
+    node_link_preview: {available: true, max_bytes: 65536, max_lines: 1024},
+    dns_stats: {available: true},
+    dns_upstreams: {available: true},
+    exit_ip: {
+      available: true,
+      targets: ['node', 'group'],
+      ip_versions: ['auto', 'ipv4', 'ipv6', 'both'],
+      limits: {max_active: 4, timeout_ms: 8000, max_response_bytes: 4096, per_principal_requests_per_minute: 30, global_requests_per_minute: 30}
+    }
+  } satisfies HonkResources
 };
 export const capabilities: Capabilities = {
   extensions,
@@ -60,8 +70,15 @@ export const capabilities: Capabilities = {
     },
     rules: {available: true, max_rules: 4096},
     // create is true because the demo's main source includes config.d/*.dae.
-    config: {available: true, writable: true, create: true, max_bytes: 1048576, max_sources: 32},
-    config_validate: {available: true, modes: ['syntax', 'full'], max_bytes: 1048576, max_sources: 32},
+    config: {
+      available: true,
+      writable: true,
+      create: true,
+      max_bytes: 1048576,
+      max_sources: 32,
+      'x-honk': {section_edit: ['routing', 'dns'], ...compatibility}
+    },
+    config_validate: {available: true, modes: ['syntax', 'full'], max_bytes: 1048576, max_sources: 32, 'x-honk': compatibility},
     logs: {
       available: true,
       levels: [...logLevels],
@@ -86,7 +103,7 @@ export const capabilities: Capabilities = {
         'geodata'
       ]
     },
-    groups: {available: true, config_patch: true, selection: true, max_patch_operations: 32, can_delete: true},
+    groups: {available: true, config_patch: true, selection: true, max_patch_operations: 32, can_delete: true, can_create: true},
     probes: {
       available: true,
       targets: ['node', 'group'],
@@ -159,7 +176,7 @@ export const capabilitiesBase: Capabilities = {
   profiles: ['base'],
   resources: {
     ...standardResources,
-    groups: {...capabilities.resources.groups, config_patch: false, can_delete: false},
+    groups: {...capabilities.resources.groups, config_patch: false, can_delete: false, can_create: false},
     runtime_outbounds: {available: false},
     traffic_history: {available: false},
     memory_history: {available: false},

@@ -33,6 +33,14 @@ it.each([true, false])('projects metadata and head independently of the opaque r
 it('keeps absent history empty without claiming an unrecorded store', () => {
   expect(historyView(undefined, undefined, false, 'en-US', t)).toEqual({unrecorded: false, named: false, headNumber: undefined, rows: []});
 });
+it.each([
+  {restored_from: 1234, originText: 'Restored from backup 1,234'},
+  {restored_from: null, originText: 'Switch'},
+  {restored_from: undefined, originText: 'Switch'}
+])('names the backup a switch restored when the backend says (restored_from=$restored_from)', ({restored_from, originText}) => {
+  const revision = {...list.revisions[0], origin: 'activate', restored_from};
+  expect(historyView({...list, revisions: [revision]}, undefined, true, 'en-US', t).rows[0].originText).toBe(originText);
+});
 it.each(['en-US', 'de-DE', 'zh-TW'])('formats the confirmation head like the revision title in %s', locale => {
   const revision = {...list.revisions[0], revision: 12345};
   const view = historyView({...list, active: 12345, revisions: [revision]}, undefined, true, locale, t, 12345);
@@ -40,14 +48,18 @@ it.each(['en-US', 'de-DE', 'zh-TW'])('formats the confirmation head like the rev
   expect(view.headNumber).toBe(view.rows[0].number);
 });
 it.each([
-  // Named first, each content once by its named row; revision 8 runs revision 3's content again.
+  // Every save first, then backups, each content once; revision 8 switched to revision 3.
   {names: {6: 'Old DNS', 3: 'Home'}, choices: ['6', '3', '7', '5', '4'], current: '3'},
+  {names: {8: 'Copy', 3: 'Home'}, choices: ['8', '3', '7', '6', '5'], current: '8'},
+  {names: {8: 'F', 6: 'E', 5: 'D', 4: 'C', 3: 'B', 2: 'A'}, choices: ['8', '6', '5', '4', '3', '2'], current: '8'},
   {names: {}, choices: ['8', '7', '6', '5', '4'], current: '8'},
   {names: null, choices: ['8', '7', '6', '5', '4'], current: '8'}
 ])('offers distinct revisions to switch to (names=$names)', ({names, choices, current}) => {
   const revisions = [8, 7, 6, 5, 4, 3, 2, 1].map(revision => ({
     ...list.revisions[0],
     revision,
+    parent: revision - 1 || null,
+    ...(revision === 8 ? {origin: 'activate', restored_from: 3} : {}),
     ...(names ? {name: (names as Record<number, string>)[revision] ?? null} : {}),
     content_sha256: String(revision === 8 ? 3 : revision)
   }));

@@ -1,5 +1,5 @@
 import {ApiError} from '../src/api/error';
-import {expect, mockBackend, moreAction, test, box} from './fixtures';
+import {confirmApply, expect, mockBackend, moreAction, test, box} from './fixtures';
 
 for (const scheme of ['light', 'dark'])
   test.describe(`390px ${scheme} config status`, () => {
@@ -25,6 +25,7 @@ for (const scheme of ['light', 'dark'])
           const apply = card.getByRole('button', {name: 'Apply', exact: true});
           if (await apply.isVisible()) await apply.click();
           else await moreAction(card.locator('.rp-editor-toolbar'), 'Apply');
+          await confirmApply(page);
           await rejected;
           await expect(page.locator('.rp-toast.negative')).toContainText('changed');
         }
@@ -201,11 +202,13 @@ for (const width of [390, 768])
           if (dirty) await page.locator('.cm-content').fill((await page.locator('.cm-content').innerText()) + '\n# draft');
           const boxes = await geometry();
           expect(boxes.rows.length).toBe(boxes.collapsed ? 1 : 2);
+          // The tools share the actions' line where they fit, or take the next one.
           for (const controls of boxes.rows) {
             expect(Math.max(...controls.map(box => box.top)) - Math.min(...controls.map(box => box.top))).toBeLessThanOrEqual(1);
             expect(Math.max(...controls.map(box => box.height)) - Math.min(...controls.map(box => box.height))).toBeLessThanOrEqual(1);
           }
-          if (!boxes.collapsed) expect(boxes.rows[0][0].bottom).toBeLessThanOrEqual(boxes.rows[1][0].top);
+          if (!boxes.collapsed && Math.abs(boxes.rows[0][0].top - boxes.rows[1][0].top) > 1)
+            expect(boxes.rows[0][0].bottom).toBeLessThanOrEqual(boxes.rows[1][0].top);
           expect(boxes.note.bottom).toBeLessThanOrEqual(boxes.toolbar.top);
           expect(Math.abs(boxes.note.width - boxes.toolbar.width)).toBeLessThanOrEqual(1);
           expect(Math.abs(boxes.left - boxes.right)).toBeLessThanOrEqual(1);

@@ -27,13 +27,15 @@ import {TextArea} from '@astryxdesign/core/TextArea';
 import {TextInput} from '@astryxdesign/core/TextInput';
 import {useMediaQuery} from '@astryxdesign/core/hooks';
 import {lazy, startTransition, Suspense, useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction} from 'react';
+import {engineOf} from '../../../src/api/engines';
 import type {Node} from '../../../src/api/model';
 import {nodeReferenced, readNodeEntries, writeNodeEntry, type NodeEntry} from '../../../src/dae/nodes';
 import {quote} from '../../../src/dae/text';
+import {isBuiltinOutbound} from '../../../src/dae/vocab';
 import {applyContent, configSnapshot, mainSnapshot, providerSnapshot, LiteError, errorKey, type Connection} from './api';
 import {appendEntry, canWrite, inspectLinks, linkInfo, nodeSnapshot, readNodePage, removeEntry, type ImportRow} from './config';
 import {useMessages} from './i18n';
-import {useFocusRefresh, useRead, useTask} from './state';
+import {noticeText, useFocusRefresh, useRead, useTask} from './state';
 import {ReadOnlyNote, ReadState, useNoticeToast} from './ui';
 import {EditDialog} from './ui/EditDialog';
 import {MEDIA} from './ui/metrics.stylex';
@@ -48,6 +50,8 @@ let LoadedNodeForm: typeof import('./NodeForm').default | undefined;
 const loadNodeForm = async () => (LoadedNodeForm ??= (await import('./NodeForm')).default);
 
 type Row = Node & Record<string, unknown>;
+// The engine's own outbounds, direct and block: no subscription and no provider.
+const builtin = (node: Node) => !node.provider_id && isBuiltinOutbound(node.protocol);
 export function Nodes({connection, setBusy}: {connection: Connection; setBusy: (busy: boolean) => void}) {
   const t = useMessages();
   const toast = useToast();
@@ -58,6 +62,8 @@ export function Nodes({connection, setBusy}: {connection: Connection; setBusy: (
   const ready = read.data !== undefined;
   const expectedCount = useExpectedCount(connection.api, 'nodes', (read.data?.nodes ?? nodeSnapshot(connection.api))?.length);
   const task = useTask(setBusy);
+  // The engine names the link schemes the form may offer.
+  const version = useRead(useCallback((signal?: AbortSignal) => connection.api.version(signal), [connection]));
   const probes = useNodeProbes(connection);
   const groupDraft = useFeatureDraft(connection, read.data?.source, setBusy, async () => void (await read.reload()));
   const [groupNode, setGroupNode] = useState<Node | null>(null);
@@ -103,19 +109,19 @@ export function Nodes({connection, setBusy}: {connection: Connection; setBusy: (
   const nodeSource = read.data?.source;
   useEffect(() => {
     if (dialog !== 'add' || addTab !== 'paste' || !input.trim() || !nodeSource) return;
-    let current = true;
+    const controller = new AbortController();
     const timer = window.setTimeout(() => {
-      void inspectLinks(connection, nodeSource, input).then(
+      void inspectLinks(connection, nodeSource, input, controller.signal).then(
         rows => {
-          if (current) setPreview(rows);
+          if (!controller.signal.aborted) setPreview(rows);
         },
         error => {
-          if (current) setParseError(error);
+          if (!controller.signal.aborted) setParseError(error);
         }
       );
     }, 150);
     return () => {
-      current = false;
+      controller.abort();
       clearTimeout(timer);
     };
   }, [input, dialog, addTab, connection, nodeSource]);
@@ -219,7 +225,7 @@ export function Nodes({connection, setBusy}: {connection: Connection; setBusy: (
           {compact && (
             <HStack gap={2} vAlign="center">
               <LoadingText loading={!ready} type="supporting" color="secondary" maxLines={1} style={{flexGrow: 1, minWidth: 0}}>
-                {item.protocol ?? t.unknown} / {manual(item) ? t.manualLabel : (item.subscription_tag ?? t.unknown)}
+                {item.protocol ?? t.unknown} / {manual(item) ? t.manualLabel : builtin(item) ? t.builtinLabel : (item.subscription_tag ?? t.unknown)}
               </LoadingText>
               <NodeLatency node={item} probes={probes} compact loading={!ready} />
             </HStack>
@@ -245,8 +251,14 @@ export function Nodes({connection, setBusy}: {connection: Connection; setBusy: (
     {
       key: 'origin',
       header: t.origin,
-      width: proportional(1, {minWidth: 150}),
-      renderCell: item => <LoadingText loading={!ready} textWrap="wrap" children={manual(item) ? t.manualLabel : (item.subscription_tag ?? t.unknown)} />
+      width: proportional(1, {minWidth: 120}),
+      renderCell: item => (
+        <LoadingText
+          loading={!ready}
+          textWrap="wrap"
+          children={manual(item) ? t.manualLabel : builtin(item) ? t.builtinLabel : (item.subscription_tag ?? t.unknown)}
+        />
+      )
     },
     {key: 'latency', header: t.latency, width: pixel(152), align: 'end', renderCell: item => <NodeLatency node={item} probes={probes} loading={!ready} />},
     {
@@ -333,7 +345,7 @@ export function Nodes({connection, setBusy}: {connection: Connection; setBusy: (
         setAdded(addedRows.map(row => row.name));
         const first = addedRows[0];
         toast({
-          body: addedRows.length === 1 ? t.nodeAdded.replace('{name}', first.name) : t.nodesAdded.replace('{n}', String(addedRows.length)),
+          body: addedRows.length === 1 ? noticeText(t.nodeAdded, {name: first.name}) : t.nodesAdded.replace('{n}', String(addedRows.length)),
           endContent: addedRows.length === 1 ? <Button label={t.share} variant="ghost" size="sm" onClick={() => setShare(first)} /> : undefined
         });
         return undefined;
@@ -482,9 +494,11 @@ export function Nodes({connection, setBusy}: {connection: Connection; setBusy: (
               content = removeEntry(content, current);
             }
             await applyContent(connection, read.data.source, content);
-            await read.reload();
             setSelectedKeys(new Set());
             setBulkDelete(false);
+            await read.reload().catch(() => {
+              throw new LiteError('writtenNotRead');
+            });
             return {key: 'changesSaved'};
           })
         }
@@ -583,7 +597,7 @@ export function Nodes({connection, setBusy}: {connection: Connection; setBusy: (
                     <VStack as="li" key={i}>
                       <Text textWrap="wrap" style={row.valid ? undefined : {color: 'var(--color-error)'}}>
                         {row.valid
-                          ? t.recognizedLink.replace('{protocol}', linkInfo(row.link).protocol.toUpperCase()).replace('{address}', linkInfo(row.link).address)
+                          ? noticeText(t.recognizedLink, {protocol: linkInfo(row.link).protocol.toUpperCase(), address: linkInfo(row.link).address})
                           : t.invalidLinkDetail.replace('{n}', String(lineNumbers[i])).replace('{error}', t.parseFailed)}
                       </Text>
                     </VStack>
@@ -610,6 +624,7 @@ export function Nodes({connection, setBusy}: {connection: Connection; setBusy: (
                 setName={setName}
                 change={setLink}
                 disabled={task.busy !== null}
+                schemes={engineOf(version.data).nodeLinkSchemes}
               />
             )}
           </VStack>
@@ -657,9 +672,9 @@ function NodeTable({
     const index = added.indexOf(node.name);
     return index < 0 ? added.length : index;
   };
-  const ordered = [...rows].sort((a, b) => Number(!!manual(b)) - Number(!!manual(a)) || rank(a) - rank(b));
+  const ordered = [...rows].sort((a, b) => Number(!!manual(b)) - Number(!!manual(a)) || Number(builtin(a)) - Number(builtin(b)) || rank(a) - rank(b));
   const {pageRows, pager} = usePaged(ordered);
-  const groupKey = (node: Node) => (manual(node) ? 'manual' : `subscription:${node.provider_id ?? node.subscription_tag ?? ''}`);
+  const groupKey = (node: Node) => (manual(node) ? 'manual' : builtin(node) ? 'builtin' : `subscription:${node.provider_id ?? node.subscription_tag ?? ''}`);
   const grouped = useTableGroupedRows<Row>({
     data: pageRows as Row[],
     groupBy: groupKey,
@@ -675,14 +690,16 @@ function NodeTable({
     renderGroupHeader: key => {
       const members = rows.filter(node => groupKey(node) === key);
       const isManual = key === 'manual';
+      const isBuiltin = key === 'builtin';
       return (
         <VStack gap={1} xstyle={styles.groupHeading}>
           <LoadingText weight="medium" textWrap="wrap" loading={loading}>
-            {t.nodeSectionCount
-              .replace('{name}', isManual ? t.manuallyAdded : (members[0]?.subscription_tag ?? t.unknown))
-              .replace('{n}', String(members.length))}
+            {noticeText(t.nodeSectionCount, {
+              name: isManual ? t.manuallyAdded : isBuiltin ? t.builtinLabel : (members[0]?.subscription_tag ?? t.unknown),
+              n: String(members.length)
+            })}
           </LoadingText>
-          {!isManual && <LoadingText type="supporting" color="secondary" textWrap="wrap" loading={loading} children={t.subscriptionNodesHelp} />}
+          {!isManual && !isBuiltin && <LoadingText type="supporting" color="secondary" textWrap="wrap" loading={loading} children={t.subscriptionNodesHelp} />}
         </VStack>
       );
     }

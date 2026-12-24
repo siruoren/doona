@@ -32,9 +32,12 @@ it('keeps the keys browsers already hold', () => {
     'doona-policy-folds',
     'doona-alive-only',
     'doona-getting-started',
+    'doona-dismissed-notices',
     'doona-device-aliases',
+    'doona-subscription-seen',
     'doona-session',
     'doona-saved',
-    'doona-hub-pages'
+    'doona-hub-pages',
+    'doona-stale-reload'
   ]);
 });

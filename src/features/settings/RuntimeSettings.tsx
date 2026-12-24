@@ -5,6 +5,7 @@ import {
   PrimaryActions,
   Card,
   ErrorMessage,
+  Field,
   InlineAlert,
   LabeledSelect,
   Light,
@@ -21,6 +22,7 @@ import {
 } from '../../ui/ui';
 import {useRuntimeSettingsForm} from './useRuntimeSettingsForm';
 import {recordingLimitsHref} from '../shared/link';
+import {MissingData} from '../shared/MissingData';
 import {runtimeFieldLabels, settingsCard} from './nav';
 
 const card = settingsCard('runtime');
@@ -40,7 +42,9 @@ export function RuntimeSettingsCard() {
         <ErrorMessage error={m.capsError} onRetry={m.retryCaps} />
       ) : (
         // The note's line is held while capabilities load, so the form's reserved box below starts where the form will.
-        <span className="rp-label">{m.waiting ? '\u00a0' : m.note}</span>
+        <MissingData id={m.waiting ? null : 'runtime_settings'} inline titled>
+          <span className="rp-label">{m.waiting ? '\u00a0' : m.note}</span>
+        </MissingData>
       )}
       {!m.waiting && m.persistent && (
         <div className="rp-cluster">
@@ -64,27 +68,24 @@ export function RuntimeSettingsCard() {
             <SkeletonGroup>
               <Toolbar className="top rp-fieldgrid">
                 {m.hasLevel && (
-                  <div className="rp-field">
-                    <span className="rp-label">{t(runtimeFieldLabels['log.level'])}</span>
+                  <Field label={t(runtimeFieldLabels['log.level'])}>
                     <SkeletonBar />
-                  </div>
+                  </Field>
                 )}
                 {m.numeric.map(field => (
-                  <div key={field.id} className="rp-field" style={{width: 180}}>
-                    <span className="rp-label">{field.label}</span>
+                  <Field key={field.id} label={field.label} style={{width: 180}}>
                     <SkeletonBar />
                     {field.description && <span className="rp-label">{field.description}</span>}
-                  </div>
+                  </Field>
                 ))}
               </Toolbar>
               {m.recorders.length > 0 && (
                 <Toolbar className="top rp-fieldgrid">
                   {m.recorders.map(recorder => (
-                    <div key={recorder.id} className="rp-field">
-                      <span className="rp-label">{recorder.label}</span>
+                    <Field key={recorder.id} label={recorder.label}>
                       <SkeletonBar />
                       <SkeletonBar line="caption" />
-                    </div>
+                    </Field>
                   ))}
                   {/* The recording note follows the settings; the flow note is known already. */}
                   <span className="rp-label">
@@ -132,7 +133,7 @@ export function RuntimeSettingsCard() {
               {m.recorders.length > 0 && (
                 <Toolbar className="top rp-fieldgrid" role="group" aria-label={t('settings.recording')}>
                   {m.recorders.map(recorder => (
-                    <div key={recorder.id} className="rp-field" data-setting={recorder.id}>
+                    <Field key={recorder.id} data-setting={recorder.id}>
                       <LabeledSelect
                         label={recorder.label}
                         value={recorder.value}
@@ -148,7 +149,7 @@ export function RuntimeSettingsCard() {
                           {t('settings.recordingRequirements')}
                         </Link>
                       )}
-                    </div>
+                    </Field>
                   ))}
                   {m.recordingNote && <span className="rp-label">{m.recordingNote}</span>}
                   {m.flowNote && <span className="rp-label">{m.flowNote}</span>}

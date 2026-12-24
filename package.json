@@ -1,7 +1,7 @@
 {
   "name": "doona",
   "private": true,
-  "version": "0.1.0-rc.8",
+  "version": "0.1.0-rc.10",
   "description": "Static web UI for the daeuniverse native API.",
   "repository": {
     "type": "git",
@@ -42,15 +42,15 @@
     "check": "pnpm check:case && pnpm typecheck && pnpm lint && pnpm check:i18n && pnpm format:check && pnpm test && pnpm check:gen"
   },
   "sizeBudget": {
-    "startupLogin": 227000,
-    "startupActivity": 348500,
+    "startupLogin": 228400,
+    "startupActivity": 355600,
     "startupCss": 30000,
-    "locale": 27260,
+    "locale": 30000,
     "fontCss": 37000,
-    "route": 76000,
+    "route": 81000,
     "routePart": 26900,
     "routeConfig": 206000,
-    "mock": 46000
+    "mock": 48500
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.3",
@@ -78,7 +78,7 @@
     "@types/react": "^19.2.0",
     "@types/react-dom": "^19.2.0",
     "@vitejs/plugin-react": "^4.7.0",
-    "@vitest/coverage-v8": "5.0.2",
+    "@vitest/coverage-v8": "5.1.2",
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
     "eslint": "^10.11.0",

@@ -17,7 +17,7 @@ export function createRevisions(
   let entries: Array<{metadata: ConfigRevision; sources: Sources}> = [];
   let sequence = 0;
   let server: Sources = [];
-  async function prepare(sources: Sources, origin: string) {
+  async function prepare(sources: Sources, origin: string, restored_from: number | null = null) {
     const snapshot = structuredClone(sources);
     const content = snapshot.map(source => source.content).join('\n');
     const content_sha256 = await sha256(content);
@@ -26,6 +26,7 @@ export function createRevisions(
         revision: ++sequence,
         parent: entries[0]?.metadata.revision ?? null,
         name: null,
+        restored_from,
         created_at: new Date().toISOString(),
         principal: 'demo',
         origin,
@@ -33,7 +34,15 @@ export function createRevisions(
         bytes: new TextEncoder().encode(content).length,
         sources: snapshot.map(source => ({path: source.path, sha256: source.content_sha256}))
       };
-      entries = [{metadata, sources: snapshot}, ...entries].slice(0, max);
+      const all = [{metadata, sources: snapshot}, ...entries];
+      // Named and unnamed revisions each have the limit to themselves; a link to a pruned one becomes null.
+      const tier = (named: boolean) => all.filter(entry => (entry.metadata.name !== null) === named).slice(0, max);
+      const kept = new Set([...tier(true), ...tier(false)].map(entry => entry.metadata.revision));
+      entries = all.filter(entry => kept.has(entry.metadata.revision));
+      for (const {metadata} of entries) {
+        if (!kept.has(metadata.parent!)) metadata.parent = null;
+        if (!kept.has(metadata.restored_from!)) metadata.restored_from = null;
+      }
     };
   }
   const requireCapability = (available: boolean) => {
@@ -107,7 +116,7 @@ export function createRevisions(
       requireCapability(management.canActivate);
       await load();
       const entry = find(revision);
-      const record = await prepare(entry.sources, 'activate');
+      const record = await prepare(entry.sources, 'activate', revision);
       return enqueue('reload', () => {
         if (entries[0]?.metadata.revision === revision) return {active_generation_id: null, datapath_generation_id: null};
         const generation = activate(structuredClone(entry.sources));

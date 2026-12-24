@@ -9,9 +9,11 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {ToggleButton} from '@astryxdesign/core/ToggleButton';
 import {useContext, useRef, useState, type ComponentProps} from 'react';
 import {compileFilters} from '../../../src/dae/groupFilters';
+import {isQuotable} from '../../../src/dae/text';
 import {allRegions} from '../../../src/dae/regions';
 import {subscriptionBinding} from './groupBindings';
 import {LocaleContext, useMessages} from './i18n';
+import {noticeText} from './state';
 import {regionLabel, regionOf} from './regions';
 import {Add, Edit} from './ui/icons';
 import {RowEntrance} from './ui/motion';
@@ -56,8 +58,11 @@ export function GroupBindPopover({
     setSelectedRegions(new Set(initial?.regions));
   };
   const words = scope === 'all' ? [] : split(text);
-  const filter = subscriptionBinding(name, scope === 'all' ? [] : allRegions.filter(([iso]) => selectedRegions.has(iso)).map(([iso]) => iso), words);
-  const matches = open ? compileFilters([filter]) : null;
+  const quotable = words.every(isQuotable);
+  const filter = quotable
+    ? subscriptionBinding(name, scope === 'all' ? [] : allRegions.filter(([iso]) => selectedRegions.has(iso)).map(([iso]) => iso), words)
+    : null;
+  const matches = open && filter ? compileFilters([filter]) : null;
   const count = matches ? names.filter(node => matches({name: node, subscription_tag: name})).length : 0;
   const missing = scope === 'filtered' && !selectedRegions.size && !words.length;
   const present = new Set(open ? names.map(regionOf) : []);
@@ -73,12 +78,12 @@ export function GroupBindPopover({
     });
     setScope('filtered');
   };
-  const title = (editing ? t.bindEditTitle : t.bindTitle).replace('{name}', name);
+  const title = noticeText(editing ? t.bindEditTitle : t.bindTitle, {name});
   return (
     <>
       <IconButton
         ref={anchor}
-        label={editing ? t.editBinding.replace('{name}', name) : `${t.addMember}: ${name}`}
+        label={editing ? noticeText(t.editBinding, {name}) : `${t.addMember}: ${name}`}
         data-add-member={editing ? undefined : true}
         data-edit-binding={editing ? name : undefined}
         variant="ghost"
@@ -143,18 +148,21 @@ export function GroupBindPopover({
                   if (value.trim()) setScope('filtered');
                 }}
                 width="100%"
+                status={quotable ? undefined : {type: 'error', message: t.invalidField}}
               />
-              <Text role="status" type="supporting" color={missing ? 'secondary' : undefined} hasTabularNumbers>
-                {missing ? t.bindNeedsText : (count === 1 ? t.bindCountOne : t.bindCount).replace('{name}', name).replace('{n}', String(count))}
-              </Text>
+              {quotable && (
+                <Text role="status" type="supporting" color={missing ? 'secondary' : undefined} hasTabularNumbers>
+                  {missing ? t.bindNeedsText : noticeText(count === 1 ? t.bindCountOne : t.bindCount, {name, n: String(count)})}
+                </Text>
+              )}
               <HStack gap={2} hAlign="end">
                 <Button label={t.cancel} variant="secondary" onClick={() => setOpen(false)} />
                 <Button
                   label={editing ? t.save : t.add}
                   variant="primary"
-                  isDisabled={disabled || missing}
+                  isDisabled={disabled || missing || !filter}
                   onClick={() => {
-                    submit(filter);
+                    submit(filter!);
                     setOpen(false);
                   }}
                 />

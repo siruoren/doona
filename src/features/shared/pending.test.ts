@@ -4,7 +4,7 @@ import {ApiError, LocalError} from '../../api/error';
 import {translate, type Translator} from '../../i18n';
 import type {ConfigSource} from '../../api/model';
 import type {PendingRule} from '../../store';
-import {byFile, editProblem, editToast, failureToast, insertRules, partialFailure, pendingView, refusalDetails, ruleFailure} from './pending';
+import {byFile, editProblem, editToast, failureToast, insertRules, nextSection, partialFailure, pendingView, refusalDetails, ruleFailure} from './pending';
 const t: Translator = (key, params, pluralParam, precision) => translate('en', key, params, pluralParam, precision, 'honk');
 
 async function held() {
@@ -60,6 +60,29 @@ it('writes routing and DNS rules held for one file together, each before its rul
   expect(insertRules([moved], moved, [response])).toBeNull();
 });
 
+it('takes one section of a file at a time, the lower one first and one that names no line last', async () => {
+  const {dns, rule} = await held();
+  const routing = rule(1, 'r5', 'dip(1.1.1.1)');
+  const fallback = dns.request.find(rule => rule.kind === 'fallback')!;
+  const request = (line: number): PendingRule => ({
+    list: 'request',
+    id: 2,
+    condition: 'qname(full: a.example)',
+    outbound: 'reject',
+    must: false,
+    before: {...fallback, source: {...fallback.source!, line}},
+    sourceId: 'src-main'
+  });
+  const line = (routing.before as {source: {line: number}}).source.line;
+  const below = request(line + 100);
+  expect(nextSection([routing, below])).toEqual([below]);
+  const above = request(line - 1);
+  expect(nextSection([above, routing])).toEqual([routing]);
+  const unlined: PendingRule = {...above, list: 'response', id: 3, before: null};
+  expect(nextSection([unlined, routing])).toEqual([routing]);
+  expect(nextSection([unlined])).toEqual([unlined]);
+});
+
 it('opens one block for every rule held for the end of a DNS list the text lacks, in the file it was held for', () => {
   const content = 'dns {\n  routing {\n    request {\n      fallback: asis\n    }\n  }\n}\nrouting {\n  fallback: direct\n}\n';
   const source = {id: 'dns', path: '/etc/honk/dns.dae', content, writable: true} as ConfigSource;
@@ -84,6 +107,38 @@ it('opens one block for every rule held for the end of a DNS list the text lacks
   const other = {...source, id: 'other'};
   expect(insertRules([{...source, content: 'routing {\n  fallback: direct\n}\n'}, other], source, [end(3, 'ip(10.0.0.1)')])).toBeNull();
   expect(insertRules([source, other], source, [end(3, 'ip(10.0.0.1)')])).toBeNull();
+});
+
+it('writes rules held for a flat DNS list into it, and refuses them once their place is gone', () => {
+  const flat = (body: string) => `dns {\n  routing {\n${body}  }\n}\n`;
+  const source = (body: string) => ({id: 'dns', path: '/etc/honk/dns.dae', content: flat(body), writable: true}) as ConfigSource;
+  const row = (index: number, kind: 'rule' | 'fallback', expression: string) => ({
+    rule_id: `routing:${index}`,
+    index,
+    kind,
+    expression,
+    target: '[]',
+    source: {file: 'dns.dae', source_id: 'dns', line: 3 + index, column: 5}
+  });
+  const rule = {condition: 'qname(full: a.example)', outbound: 'reject', must: false, sourceId: 'dns'};
+  const write = (body: string, ...rules: PendingRule[]) => insertRules([source(body)], source(body), rules);
+  const first = '    qtype(A) -> local\n';
+  const fallback = '    fallback: local\n';
+  const added = '    qname(full: a.example) -> reject\n';
+  const before: PendingRule = {...rule, id: 1, list: 'dnsRouting', before: row(1, 'fallback', 'fallback: local')};
+  expect(write(first + fallback, before)).toBe(flat(first + added + fallback));
+  expect(write(fallback, before)).toBeNull();
+  const last: PendingRule = {...rule, id: 2, list: 'dnsRouting', before: null, last: row(0, 'rule', 'qtype(A) -> local')};
+  expect(write(first, last, {...last, id: 3, outbound: 'local'})).toBe(flat(first + added + added.replace('reject', 'local')));
+  expect(write(first + '    qtype(AAAA) -> local\n', last)).toBeNull();
+  expect(write(first + fallback, last)).toBeNull();
+  // A rule held for the end of the request list has no place once the list is flat.
+  expect(write(first, {...rule, id: 4, list: 'request', before: null})).toBeNull();
+  const shown = pendingView([before, last], 'dnsRouting', null, [], t)!;
+  expect(shown.rows.map(({line, position}) => [line, position])).toEqual([
+    ['qname(full: a.example) -> reject', 'Last, before the fallback'],
+    ['qname(full: a.example) -> reject', 'Last']
+  ]);
 });
 
 it('groups held rules by file and says so only when there is more than one', async () => {

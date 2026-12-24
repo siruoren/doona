@@ -1,5 +1,4 @@
 import {useAfterPaint, useProgressiveRows} from './ui/useProgressiveRows';
-import {useExportDraft} from './ui/exportDraft';
 import {CollectionLoading, RowPlaceholder} from './ui/CollectionLoading';
 // Copyright (c) Meta Platforms, Inc. and affiliates.
 // Layout adapted from the Astryx incident-console template (row queue plus inspector),
@@ -22,10 +21,10 @@ import {TextInput} from '@astryxdesign/core/TextInput';
 import {useToast} from '@astryxdesign/core/Toast';
 import * as stylex from '@stylexjs/stylex';
 import {Suspense, lazy, startTransition, useMemo, useCallback, useEffect, useRef, useState, type KeyboardEvent} from 'react';
-import type {ConfigSource, Group, GroupSelectionRequest} from '../../../src/api/model';
+import type {Group, GroupSelectionRequest} from '../../../src/api/model';
 import {readGroupEntries, type GroupEntry} from '../../../src/dae/groups';
-import {applyContent, groupProbeSize, groupSnapshot, probeGroup, readGroups, readMain, readProviders, selectMember, type Connection} from './api';
-import {canWrite, readNodes, validateContent} from './config';
+import {groupProbeSize, groupSnapshot, probeGroup, readConfig, readGroups, readProviders, selectMember, type Connection} from './api';
+import {canWrite, readNodes} from './config';
 import {describeGroupChanges, describeGroupFilters, phraseText} from './describe';
 import {deleteGroup, emptyGroups, groupChanges} from './groupDraft';
 import {GroupEditor} from './GroupEditor';
@@ -35,22 +34,19 @@ import {GroupInspector, GroupInspectorPlaceholder} from './GroupInspector';
 import {GroupTextDialog} from './GroupTextDialog';
 import {useMessages} from './i18n';
 import {readBackUnconfirmed} from './operations';
-import {useFocusRefresh, useRead, useTask} from './state';
-import {Feedback, ReadOnlyNote, ReadState, useNoticeToast} from './ui';
+import {noticeText, useFocusRefresh, useRead} from './state';
+import {Feedback, ReadOnlyNote, ReadState} from './ui';
 import {CollectionToolbar} from './ui/CollectionToolbar';
 import {usePageCommand, useSearchTarget} from './ui/commands';
-import {DraftBar} from './ui/DraftBar';
-import {useDraftGuard} from './ui/draftGuard';
 import {EditDialog} from './ui/EditDialog';
 import {policyLabel} from './ui/groupLabels';
 import {Close, Search} from './ui/icons';
 import {groupListMinRem, MEDIA} from './ui/metrics.stylex';
 import {Crossfade, RowEntrance} from './ui/motion';
-import {DraftPresence} from './ui/motion/DraftPresence';
 import {revealRow} from './ui/motion/revealRow';
 import {PageFrame, pageRhythm} from './ui/PageFrame';
-import {ReviewDialog} from './ui/ReviewDialog';
 import {useKnownCount} from './ui/useExpectedCount';
+import {useFeatureDraft} from './useFeatureDraft';
 
 const CopyMembers = lazy(() => import('./CopyMembers'));
 type Network = GroupSelectionRequest['network'];
@@ -59,8 +55,10 @@ type Row = {name: string; group?: Group; entry?: GroupEntry};
 const styles = stylex.create({
   // The inspector scrolls inside its panel, as the incident-console inspector does.
   inspector: {contain: 'inline-size layout style', height: '100%', minHeight: 0, overflowY: 'auto', scrollbarGutter: 'stable', scrollbarWidth: 'thin'},
-  row: {contain: 'inline-size layout style', paddingInlineStart: 'var(--spacing-4)', paddingInlineEnd: 'var(--spacing-4)'},
+  row: {contain: 'inline-size layout style', containerType: 'inline-size', paddingInlineStart: 'var(--spacing-4)', paddingInlineEnd: 'var(--spacing-4)'},
   latency: {minWidth: 'var(--spacing-12)', textAlign: 'end'},
+  // End content never shrinks: a long policy label wraps instead of squeezing the group name away.
+  policy: {maxWidth: '40cqw', textAlign: 'end'},
   wrap: {overflowWrap: 'anywhere', minWidth: 0}
 });
 const healthKeys = {healthy: 'groupHealthy', warning: 'groupWarning', unavailable: 'groupUnavailable', unknown: 'groupUnknown'} as const;
@@ -80,13 +78,12 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
   const resources = useRead(
     useCallback(
       async (signal?: AbortSignal) => {
-        const [source, nodes, providers, config] = await Promise.all([
-          capabilities.resources.config.available ? readMain(api, signal) : undefined,
+        const [main, nodes, providers] = await Promise.all([
+          capabilities.resources.config.available ? readConfig(api, signal) : undefined,
           capabilities.resources.nodes.available ? readNodes(connection, signal) : [],
-          capabilities.resources.providers.available ? readProviders(api, signal) : [],
-          capabilities.resources.config.available ? api.config(signal) : undefined
+          capabilities.resources.providers.available ? readProviders(api, signal) : []
         ]);
-        return {source, nodes, providers, config};
+        return {source: main?.source, nodes, providers, config: main?.config};
       },
       [connection, api, capabilities]
     )
@@ -96,15 +93,23 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
   const [sheetMounted, setSheetMounted] = useState(false);
   const [mode, setMode] = useState('switch');
   const expectedCount = useKnownCount(connection.api, 'groups', read.data?.length);
-  const task = useTask(setBusy);
-  useNoticeToast(task.notice);
-  const [draft, setDraft] = useState<{source: ConfigSource; content: string} | undefined>();
-  const [reviewing, setReviewing] = useState(false);
-  const dirty = !!draft && draft.source.content !== draft.content;
-  useDraftGuard(dirty, () => setDraft(undefined));
-  useExportDraft(draft?.source, dirty, () => draft!.content);
   const reloadGroups = read.reload;
   const reloadResources = resources.reload;
+  const {draft, task, dirty, replace, footer, review} = useFeatureDraft(
+    connection,
+    resources.data?.source,
+    setBusy,
+    async () => void (await Promise.all([reloadGroups(), reloadResources()])),
+    value => {
+      const changes = groupChanges(value.source.content, value.content);
+      const empty = emptyGroups(value.content);
+      return {
+        count: changes.length || 1,
+        summary: describeGroupChanges(changes).map(item => phraseText(item, t)),
+        blocked: empty.length ? noticeText(t.emptyGroupBlocked, {name: empty.join(t.listSep)}) : null
+      };
+    }
+  );
   useFocusRefresh(
     useCallback(() => Promise.all([reloadGroups(), reloadResources()]), [reloadGroups, reloadResources]),
     ready && !dirty && task.busy === null
@@ -113,6 +118,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
   const [search, setSearch] = useState('');
   const [selected, setSelected] = useState<string | null>(null);
   const [sheetOpen, setSheetOpen] = useState(false);
+  const [memberTarget, setMemberTarget] = useState<{id: string} | null>(null);
   const sheetDialog = useRef<HTMLDialogElement | null>(null);
   useEffect(
     () => () => {
@@ -192,9 +198,11 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
   const current = rows.find(row => row.name === selected) ?? (phone ? undefined : rows[0]);
   const disabled = task.busy !== null || read.loading || read.error !== undefined;
   const switchDisabled = disabled || dirty || capabilities.resources.groups.selection === false;
-  const stage = (next: string) => source && setDraft(value => ({source: value?.source ?? source, content: next}));
+  const stage = (next: string) => replace(next);
   const open = (name: string) => {
     setSelected(name);
+    // Only the group opened from search turns to the searched node's page.
+    setMemberTarget(null);
     if (phone) setSheetOpen(true);
   };
 
@@ -218,6 +226,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
     }
     setMode('switch');
     open(group.name);
+    setMemberTarget({id: target.id});
     requestAnimationFrame(() =>
       requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-member-row="${CSS.escape(target.id)}"]`)?.focus({preventScroll: false}))
     );
@@ -274,9 +283,6 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
           : Math.max(0, Math.min(buttons.length - 1, index + (event.key === 'ArrowDown' ? 1 : -1)));
     buttons[next]?.focus();
   };
-  const changes = draft ? groupChanges(draft.source.content, draft.content) : [];
-  const empty = draft ? emptyGroups(draft.content) : [];
-  const blocked = empty.length ? t.emptyGroupBlocked.replace('{name}', empty.join(t.listSep)) : null;
   const description = (row: Row) => {
     if (mode === 'edit' && row.entry)
       return describeGroupFilters(row.entry.filters)
@@ -286,7 +292,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
     const {tcp, udp} = row.group.runtime.selection;
     const name = memberName(row.group, tcp?.member_id, t.unknown);
     const shown = tcp?.member_id === udp?.member_id ? name : `TCP: ${name} / UDP: ${memberName(row.group, udp?.member_id, t.unknown)}`;
-    return [tcp, udp].some(item => item?.source === 'override') ? t.labelValue.replace('{label}', t.pinnedLabel).replace('{value}', shown) : shown;
+    return [tcp, udp].some(item => item?.source === 'override') ? noticeText(t.labelValue, {label: t.pinnedLabel, value: shown}) : shown;
   };
 
   const inspector = !current ? (
@@ -335,6 +341,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
         }
       }}
       sheet={phone}
+      reveal={memberTarget}
     />
   ) : (
     <EmptyState
@@ -371,25 +378,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
             />
           </>
         }
-        footer={
-          <DraftPresence>
-            {dirty && draft ? (
-              <DraftBar
-                count={changes.length || 1}
-                blocked={blocked}
-                discard={() => setDraft(undefined)}
-                pending={task.busy !== null}
-                review={() =>
-                  void task.run('validate', async () => {
-                    await validateContent(connection, draft.source, draft.content);
-                    setReviewing(true);
-                    return undefined;
-                  })
-                }
-              />
-            ) : undefined}
-          </DraftPresence>
-        }
+        footer={footer}
         content={
           <VStack gap={pageRhythm.toolbarToCollection}>
             <CollectionToolbar
@@ -431,7 +420,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
                             }
                             endContent={
                               <HStack gap={3} vAlign="center" style={{width: 'auto'}}>
-                                <LoadingText type="supporting" color="secondary" loading>
+                                <LoadingText type="supporting" color="secondary" xstyle={styles.policy} loading>
                                   {policyLabel(summary.policy.native || summary.policy.kind, t)}
                                 </LoadingText>
                                 {mode === 'switch' && (
@@ -459,7 +448,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
                             }
                             endContent={
                               <HStack gap={3} vAlign="center" style={{width: 'auto'}}>
-                                <Text type="supporting" color="secondary">
+                                <Text type="supporting" color="secondary" xstyle={styles.policy}>
                                   {policyLabel(policy, t)}
                                 </Text>
                                 {mode === 'switch' && (
@@ -538,7 +527,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
           close={() => setCreating(false)}
           stage={(next, name) => {
             stage(next);
-            toast({body: t.groupCreated.replace('{name}', name), type: 'info'});
+            toast({body: noticeText(t.groupCreated, {name}), type: 'info'});
             setMode('edit');
             setSearch('');
             open(name);
@@ -553,7 +542,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
             name={copyFrom}
             draft={draft}
             stage={(base, next, name) => {
-              setDraft({source: base, content: next});
+              replace(next, base);
               setSearch('');
               setReveal({name, added: false});
             }}
@@ -594,29 +583,7 @@ export function Groups({connection, setBusy}: {connection: Connection; setBusy: 
         </Text>
         <Text>{t.deleteDraftDescription}</Text>
       </EditDialog>
-      <ReviewDialog
-        open={reviewing}
-        close={() => setReviewing(false)}
-        pending={task.busy !== null}
-        notice={task.notice}
-        warning={blocked}
-        summary={describeGroupChanges(changes).map(item => phraseText(item, t))}
-        before={draft?.source.content ?? ''}
-        after={draft?.content ?? ''}
-        confirm={() =>
-          void task.run('apply', async () => {
-            if (!draft) return undefined;
-            await applyContent(connection, draft.source, draft.content);
-            setDraft(undefined);
-            try {
-              await Promise.all([read.reload(), resources.reload()]);
-            } finally {
-              setReviewing(false);
-            }
-            return {key: 'changesSaved'};
-          })
-        }
-      />
+      {review}
     </>
   );
 }

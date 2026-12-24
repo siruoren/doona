@@ -1,5 +1,5 @@
-import {useMemo, useRef, useState} from 'react';
-import {useLang, useT} from '../../../i18n';
+import {useMemo, useRef, useState, useEffect} from 'react';
+import {formatList, useLang, useT} from '../../../i18n';
 import {offered} from '../../../api/capabilities';
 import {useCapabilities, useNodes, useProviders, useVersion} from '../../../store';
 import {engineOf} from '../../../api/engines';
@@ -30,17 +30,19 @@ import {
   type IncludeKind
 } from './groupIncludes';
 import {draftMembers} from './draftMembers';
+import {subscriptionSources} from '../view';
+import {declaredSubscriptions, uniqueEntries} from '../../shared/subscriptionEntries';
 import {nameText, readGroupEntries, writeGroupEntry, type GroupEntry, type GroupEntryUpdate} from '../../../dae/groups';
 import {href} from '../../../shell/route';
 import {unquote} from '../../../dae/text';
-import type {MainSourceEdit} from '../../../store/mainSource';
+import type {EditResult, MainSourceEdit} from '../../../store/mainSource';
 import {editProblem, editToast} from '../../shared/pending';
-import type {ConfigSource, Group, Node} from '../../../api/model';
+import type {ConfigSource, Group, GroupCreate, Node} from '../../../api/model';
 import {toast, type Problem} from '../../../ui/ui';
 import {useDialogSession, useDraftGuard} from '../../../shell/draft';
 import {LocalError, noticeText} from '../../../api/error';
 import {groupEditSafe, groupNameError, manualPolicy, policyChoices, policyLabel} from '../../shared/policyText';
-import {daeConditionKind, daePolicyValid, groupGrammar, indexedPolicy} from '../../../dae/vocab';
+import {daeConditionKind, daePolicyValid, groupGrammar, indexedPolicy, policyKind} from '../../../dae/vocab';
 import type {SearchSection} from '../../../ui/SearchSelect';
 import type {CheckboxChoice} from '../../../ui/CheckboxSet';
 import {
@@ -61,6 +63,7 @@ import {
 } from '../../shared/groupText';
 import {addAlternative, changeTerm, conditionTerms, kindChoices, removeAlternative} from './groupTerms';
 import {mergeGroupRetry} from './groupMerge';
+import {memberIds} from './memberIds';
 
 const conditionLabels = {
   nameKeyword: 'group.filterKind.nameKeyword',
@@ -92,6 +95,8 @@ export type GroupDialogView = {
   removed: string | null;
   picker: {selected: string; items: Array<{id: string; label: string; desc?: string}>};
   index: {value: string; change: (value: string) => void} | null;
+  // Why the members are read-only when editing, or picked one by one when creating; null when the file's filters are edited.
+  memberNote: string | null;
   nestedGroups: boolean;
   membershipFilters: string[] | null;
   invalid: boolean;
@@ -174,8 +179,10 @@ const routeHelp = {default_member_id: 'policy.defaultMemberHelp', final_outbound
 const routeKeys = {default_member_id: 'default', final_outbound: 'final'} as const;
 // `origin` is the source the dialog opened on, so a change on disk refuses the first save; once refused, a save goes against the source as it is
 // declared then, since the sources are read again after a refusal. `opened` is the entry as the dialog opened on it, null when creating.
+// `byApi`: the group is created through `post`, decided when the dialog opens so a poll cannot change what the form offers.
 type Draft = {
   name: string;
+  byApi?: boolean;
   origin: ConfigSource | null;
   opened: GroupEntry | null;
   refused: boolean;
@@ -195,6 +202,8 @@ type Input =
       outbounds: OutboundCatalogue;
       nodes: Node[];
       onCreated?: (name: string) => void;
+      // Creates the group through the backend, by member ids; `needed` when the main source cannot be written as text.
+      post?: {needed: boolean; groups: Array<{id: string; name: string}>; create: (body: GroupCreate) => Promise<EditResult>};
     };
 export function useGroupDialog(input: Input): GroupDialogView {
   const t = useT();
@@ -209,18 +218,18 @@ export function useGroupDialog(input: Input): GroupDialogView {
   const entry = declared?.entry;
   const blocked = declaration ? editBlocked(owner, declaration, t) : null;
   const [draft, setDraft] = useState<Draft | null>(null);
+  const post = input.mode === 'create' && (draft ? draft.byApi : input.post?.needed) ? input.post : undefined;
   const removed = draft && input.mode === 'edit' && input.gone ? t('policy.groupRemoved') : null;
   const [history, setHistory] = useState<Draft[]>([]);
   const [viewing, setViewing] = useState(false);
   const busy = source.busy;
   const resources = useCapabilities().data?.resources;
   const engine = engineOf(useVersion().data);
-  const {dialect, policies} = groupGrammar[engine.id];
-  const dae = dialect === 'dae';
+  const {strict: dae, policies} = groupGrammar[engine.id];
   const nestedGroups = !dae && (context.g?.capabilities.supports_nested_groups ?? true);
   const indexed = dae ? indexedPolicy(draft?.policy ?? null) : null;
   const selectedPolicy = indexed?.[1] ?? draft?.policy ?? policies[0];
-  const exitShown = engine.daeText;
+  const exitShown = engine.daeText && !post;
   const allNodes = useNodes(!!draft && offered(resources, 'nodes', {whileLoading: false}));
   const providers = useProviders(!!draft && offered(resources, 'providers', {whileLoading: false}));
   const config = useConfig(!!draft && offered(resources, 'config', {whileLoading: false}));
@@ -250,26 +259,34 @@ export function useGroupDialog(input: Input): GroupDialogView {
     (draft.filters.some(filter => groupFilterText(filter) === null) ||
       (dae && draft.policy !== entry?.policy && !daePolicyValid(draft.policy)) ||
       (!!indexed && memberCount !== undefined && Number(indexed[2]) >= memberCount));
-  const choices = useMemo(
-    () => includeChoices(filters, nodes, providers.data?.providers ?? [], lang, declaredTags, !dae),
-    [filters, nodes, providers.data, lang, declaredTags, dae]
+  // Each node's subscription by node id, named as the member tiles name it.
+  const nodeSources = useMemo(
+    () => subscriptionSources(providers.data?.providers ?? [], nodes, uniqueEntries(declaredSubscriptions(config.data?.sources ?? []))),
+    [providers.data, nodes, config.data]
   );
-  const routes: RouteField[] = dae
-    ? []
-    : creating
-      ? manualPolicy(draft?.policy ?? null)
-        ? ['default_member_id', 'final_outbound']
-        : ['final_outbound']
-      : routeFields(context.g, draft?.policy ?? null);
+  const choices = useMemo(
+    () => includeChoices(filters, nodes, providers.data?.providers ?? [], lang, declaredTags, !dae, nodeSources),
+    [filters, nodes, providers.data, lang, declaredTags, dae, nodeSources]
+  );
+  const routes: RouteField[] =
+    dae || post
+      ? []
+      : creating
+        ? manualPolicy(draft?.policy ?? null)
+          ? ['default_member_id', 'final_outbound']
+          : ['final_outbound']
+        : routeFields(context.g, draft?.policy ?? null);
   // The entry's keys the save writes as names.
   const nameKeys = [...routes.map(id => routeKeys[id]), ...(exitShown ? (['exit'] as const) : [])];
-  const members = !dae && draft && manualPolicy(draft.policy) ? draftMembers(filters, nodes, t) : creating ? [] : context.members;
+  const members = !dae && draft && manualPolicy(draft.policy) ? draftMembers(filters, nodes, t, nodeSources) : creating ? [] : context.members;
   const groupName = creating ? (draft?.name.trim() ?? '') : (draft?.name ?? '');
   const excluded = finalExcluded(groupName, context.outbounds.links);
   const [tried, setTried] = useState(false);
   const saving = useRef(false);
   const nameProblem = creating && draft ? groupNameError(draft.name.trim(), input.taken, t, dae) : null;
   const session = useDialogSession();
+  // Leaving the page ends the session, as Cancel does.
+  useEffect(() => session.next, [session]);
   const [problem, setProblem] = useState<GroupDialogView['problem']>(null);
   const refuse = (text: string, kind?: Problem['kind'], refused?: Pick<Problem, 'lines' | 'backend'>) =>
     setProblem(prev => ({id: (prev?.id ?? 0) + 1, text, kind, lines: refused?.lines, backend: refused?.backend}));
@@ -299,6 +316,17 @@ export function useGroupDialog(input: Input): GroupDialogView {
     setDraft(null);
     setViewing(false);
     setDiscarding(false);
+  };
+  // The request that creates the group by ids, or null once the form says why there is none.
+  const postBody = (policy: string, groups: Array<{id: string; name: string}>): GroupCreate | null => {
+    const {ids, unclear} = memberIds(selected, nodes, groups);
+    if (unclear.length) refuse(t('group.memberUnclear', {names: formatList(lang, unclear)}));
+    else if (!ids.length) refuse(t('group.membersRequired'));
+    else {
+      const kind = policyKind(policy)!;
+      return {name: groupName, policy: {kind, native: kind}, member_ids: ids};
+    }
+    return null;
   };
   const save = (close: () => void) => {
     if (!draft || removed || source.busy || saving.current) return;
@@ -335,20 +363,24 @@ export function useGroupDialog(input: Input): GroupDialogView {
       refuse(t('policy.editUnsafe'));
       return;
     }
+    const body = post ? postBody(selectedPolicy, post.groups) : null;
+    if (post && !body) return;
     saving.current = true;
-    void source
-      .apply(text => {
-        if (creating && readGroupEntries(text).some(entry => entry.name === group)) throw new LocalError('group.takenName');
-        return dae ? writeDaeGroupEntry(text, group, update) : writeGroupEntry(text, group, update);
-      }, origin ?? undefined)
+    const sent = body
+      ? post!.create(body)
+      : source.apply(text => {
+          if (creating && readGroupEntries(text).some(entry => entry.name === group)) throw new LocalError('group.takenName');
+          return dae ? writeDaeGroupEntry(text, group, update) : writeGroupEntry(text, group, update);
+        }, origin ?? undefined);
+    void sent
       .then(result => {
         const open = current();
         if (result.kind === 'ok') {
           if (open) {
             guard.clear();
             close();
+            if (creating && input.onCreated) input.onCreated(group);
           }
-          if (creating && input.onCreated) input.onCreated(group);
           toast('positive', t('policy.updated', {name: group}));
         }
         const problem = editProblem(result, config.data?.sources ?? [], t);
@@ -400,6 +432,7 @@ export function useGroupDialog(input: Input): GroupDialogView {
             }
           }
         : null,
+    memberNote: post ? t('group.secretMembers') : null,
     nestedGroups,
     membershipFilters: draft ? filters : (entry?.filters ?? null),
     invalid,
@@ -439,13 +472,19 @@ export function useGroupDialog(input: Input): GroupDialogView {
     }),
     includes: {
       choices: {
-        region: choices.region.map(item => ({id: item.id, label: t('group.subscriptionCount', {name: item.label, n: item.count})})),
-        subscription: choices.subscription.map(item => ({
+        region: (post ? [] : choices.region).map(item => ({id: item.id, label: t('group.subscriptionCount', {name: item.label, n: item.count})})),
+        subscription: (post ? [] : choices.subscription).map(item => ({
           id: item.id,
           label: t('group.subscriptionCount', {name: item.label, n: item.count}),
           isDisabled: item.disabled
         })),
-        node: choices.node.map(item => ({id: item.id, label: item.label, nodeName: true, isDisabled: item.disabled})),
+        node: choices.node.map(item => ({
+          id: item.id,
+          label: item.label,
+          nodeName: true,
+          description: item.sources.length ? formatList(lang, item.sources) : undefined,
+          isDisabled: item.disabled
+        })),
         group: (nestedGroups ? [...new Set([...context.outbounds.groups, ...selected.group])] : []).map(name => ({
           id: name,
           label: name,
@@ -459,8 +498,14 @@ export function useGroupDialog(input: Input): GroupDialogView {
         if ((kind !== 'group' || nestedGroups) && (kind !== 'region' || !dae))
           edit(prev => ({...prev, filters: editMembership(prev.filters, filters => setIncludes(filters, kind, value))}));
       },
-      count: dae ? '' : t('group.memberCount', {n: choices.matchedNodes.length}),
-      names: [...new Set(choices.matchedNodes.map(node => node.name))],
+      count: post
+        ? selected.node.length || selected.group.length || problem
+          ? ''
+          : t('group.membersRequired')
+        : dae
+          ? ''
+          : t('group.memberCount', {n: choices.matchedNodes.length}),
+      names: post ? [] : [...new Set(choices.matchedNodes.map(node => node.name))],
       everyNode:
         includesEveryNode(filters) &&
         !draft?.filters.some(filter => advancedFilter(filter) && describeFilters([groupFilterText(filter) ?? filter.source]).everyNode),
@@ -500,7 +545,8 @@ export function useGroupDialog(input: Input): GroupDialogView {
     canUndo: history.length > 0,
     undo: () => {
       if (!busy && !saving.current && history.length) {
-        setDraft(history.at(-1)!);
+        // A refusal outlives the undo: the next save still merges into the group as read again.
+        setDraft({...history.at(-1)!, refused: draft!.refused});
         setHistory(history.slice(0, -1));
       }
     },
@@ -514,7 +560,7 @@ export function useGroupDialog(input: Input): GroupDialogView {
             description: t(routeHelp[id]),
             searchLabel: t(id === 'default_member_id' ? 'ui.filterMembers' : 'ui.filterOutbounds'),
             value: routeChoiceId(draft[key]),
-            sections: id === 'default_member_id' ? memberSections(members, held, t) : finalSections(groupName, context.outbounds, held, t),
+            sections: id === 'default_member_id' ? memberSections(members, held, t) : finalSections(groupName, context.outbounds, held, t, nodeSources),
             change: (choice: string) => edit(prev => ({...prev, [key]: routeChoiceValue(choice)}))
           };
         })
@@ -538,6 +584,7 @@ export function useGroupDialog(input: Input): GroupDialogView {
       if (creating)
         setDraft({
           name: '',
+          byApi: !!post,
           origin: source.main,
           opened: null,
           refused: false,

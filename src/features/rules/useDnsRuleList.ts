@@ -1,13 +1,25 @@
 import {useMemo, useState} from 'react';
-import {pendingRules, useCapabilities, useConfig, useDnsRules, usePendingRules} from '../../store';
+import {pendingRules, useCapabilities, useSectionConfig, useDnsRules, usePendingRules} from '../../store';
 import {pendingView} from '../shared/pending';
 import {useApplyHeld} from '../shared/usePendingApply';
 import {useLang, useT} from '../../i18n';
 import type {DnsRoutingRule} from '../../api/model';
 import {dnsConditionKinds} from '../../dae/groups';
 import type {PageProps} from '../../shell/routes';
-import {dnsListEnd, dnsRuleAnchor, dnsRuleTarget, type DnsRuleListId} from '../../dae/ruleText';
-import {dnsDictionaryView} from './view';
+import {
+  dnsListEnd,
+  dnsListShown,
+  dnsPipelineAnchor,
+  dnsPipelineEnd,
+  dnsPipelineLists,
+  dnsPipelineParts,
+  dnsRuleAnchor,
+  dnsRuleTarget,
+  type DnsPipelineList,
+  type DnsPipelineRule,
+  type DnsRuleListId
+} from '../../dae/ruleText';
+import {dnsDictionaryView, dnsPipelineCondition, dnsPipelineView} from './view';
 import {offered} from '../../api/capabilities';
 import {useRuleEditor} from './useRuleEditor';
 import {parseRuleSeed, sectionSourceHref} from '../shared/link';
@@ -25,7 +37,7 @@ export function useDnsRuleList({go, query}: PageProps, list: DnsRuleListId): Dic
   // The sources are read wherever the configuration is, for the links to each rule's line; only writing needs `writable`.
   const readable = available && offered(resources, 'config', {whileLoading: false});
   const canWrite = readable && resources?.config.writable === true;
-  const config = useConfig(readable);
+  const config = useSectionConfig(readable);
   const retry = () => {
     config.refetch();
     rules.refetch();
@@ -99,12 +111,96 @@ export function useDnsRuleList({go, query}: PageProps, list: DnsRuleListId): Dic
   };
 }
 
+// Which lists the DNS tab offers. Request and response are offered until the rules say otherwise.
+export function useDnsRuleLists() {
+  const resources = useCapabilities().data?.resources;
+  const {data} = useDnsRules(offered(resources, 'dns_rules', {whileLoading: false}));
+  return useMemo(() => ({request: dnsListShown(data, 'request'), response: dnsListShown(data, 'response'), pipelines: dnsPipelineLists(data)}), [data]);
+}
+
+// One list of honk's flat DNS pipeline as the rule dictionary renders it. The `routing` list is edited as the request
+// list is; the others are read only.
+export function useDnsPipelineList({go, query}: PageProps, list: DnsPipelineList): DictionaryModel {
+  const t = useT();
+  const lang = useLang();
+  const resources = useCapabilities().data?.resources;
+  const available = offered(resources, 'dns_rules', {whileLoading: false});
+  const rules = useDnsRules(available);
+  const readable = available && offered(resources, 'config', {whileLoading: false});
+  const canWrite = list.id === 'routing' && readable && resources?.config.writable === true;
+  const config = useSectionConfig(readable);
+  const retry = () => {
+    config.refetch();
+    rules.refetch();
+  };
+  const table = useMemo(
+    () => dnsPipelineView(list, rules.data?.generation_id, config.data?.sources ?? [], t, lang),
+    [list, rules.data?.generation_id, config.data, t, lang]
+  );
+  const held = usePendingRules();
+  const applyHeld = useApplyHeld();
+  const params = new URLSearchParams(query);
+  const landed = params.get('list') === list.id ? params.get('rule') : null;
+  const [picked, setPicked] = useState<{landed: string | null; row: string | null}>({landed, row: landed});
+  const editor = useRuleEditor<DnsPipelineRule>({
+    canWrite,
+    list: rules.data && {rules: list.rules, generation_id: rules.data.generation_id},
+    config: config.data,
+    retry,
+    positions: table.positions,
+    target: table.outbounds[0]?.id ?? '',
+    anchor: dnsPipelineAnchor,
+    end: dnsPipelineEnd,
+    kinds: dnsConditionKinds.request,
+    accepts: dnsPipelineCondition,
+    reasons: {conditionInvalid: 'rule.dns.pipelineConditionInvalid', targetMissing: 'rule.dns.actionMissing'}
+  });
+  // A rule may target what the list does not offer, such as a chain; its edit offers that too, as written.
+  const {dialog} = editor.model;
+  const shown =
+    dialog?.kind === 'edit' && !table.outbounds.some(({id}) => id === dialog.outbound)
+      ? {...table, outbounds: [{id: dialog.outbound, label: dialog.outbound}, ...table.outbounds]}
+      : table;
+  return {
+    ...editor.model,
+    table: shown,
+    selected: picked.landed === landed ? picked.row : landed,
+    select: (row: string | null) => setPicked({landed, row}),
+    landed,
+    copy: {
+      label: t(list.titleKey, {name: list.resolver}),
+      empty: t('rule.dns.empty'),
+      target: t('rule.dns.action'),
+      placeholder: 'qname(geosite: cn)',
+      addHelp: t('rule.dns.addHelp'),
+      must: false,
+      hits: false,
+      wideTarget: true
+    },
+    held: list.id === 'routing' ? pendingView(held.rules, 'dnsRouting', held.failure, config.data?.sources ?? [], t) : null,
+    discard: (id: number) => {
+      if (!held.applying) pendingRules.remove([id]);
+    },
+    applying: held.applying,
+    applyHeld: () => void applyHeld.apply(),
+    reviewHeld: params.has('held'),
+    loading: rules.loading && !rules.data,
+    error: rules.error ?? config.error,
+    retry,
+    openSource: (query: string) => go('config', query),
+    openEdit: id => {
+      const rule = list.rules.find(rule => rule.rule_id === id);
+      if (rule) editor.open({kind: 'edit', rule, outbound: dnsPipelineParts(rule).target, must: false});
+    }
+  };
+}
+
 // Where the DNS lists are observed and where they are written: the resolution log, and the `dns` section of the
 // configuration the rules were read from.
 export function useDnsRuleLinks() {
   const resources = useCapabilities().data?.resources;
   const readable = offered(resources, 'dns_rules', {whileLoading: false}) && offered(resources, 'config', {whileLoading: false});
-  const config = useConfig(readable);
+  const config = useSectionConfig(readable);
   const sources = config.data?.sources;
   const configHref = useMemo(() => (readable && sources ? sectionSourceHref(sources, 'dns') : null), [readable, sources]);
   return {

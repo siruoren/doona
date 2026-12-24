@@ -10,14 +10,17 @@ import type {OutboundNames} from '../../api/selectors';
 import {cachedRows, toast, toastFailure, useLinked, type TableSort} from '../../ui/ui';
 import {namedIn, type GroupEntry} from '../../dae/groups';
 import type {MainSourceEdit} from '../../store/mainSource';
-import {chainHopsView, nodeRows, nodeRowView, nodeTraffic, protocolText} from './view';
+import {chainHopsView, nodeRows, nodeRowView, nodeTraffic, protocolText, reportsStability} from './view';
 import {useOutboundTraffic} from '../shared/outboundTraffic';
 import type {OutboundTraffic} from '../../api/selectors';
 import {compareNames} from '../../i18n/format';
 import {longList} from '../../ui/longList';
 import type {SearchSection} from '../../ui/SearchSelect';
 import {probeFallbackNotice, probeToast} from '../shared/probe';
-import {errorText} from '../../api/error';
+import {ApiError, errorText} from '../../api/error';
+import {getApi} from '../../api/index';
+import {isBuiltinOutbound} from '../../dae/vocab';
+import {copyLater} from '../shared/copy';
 
 type NodeTableInput = {
   // The selected source's nodes; a search looks through `all` instead when there is more than one source.
@@ -42,6 +45,10 @@ type NodeTableInput = {
   // The groups a node can join: each declared once in a writable, complete source, where the group editor writes.
   joinable: GroupEntry[];
   canManage: boolean;
+  // The nodes a batch removal takes, which leaves out some that their own row can remove.
+  batchNodes: {has: (id: string) => boolean};
+  // Whether the backend writes a node as a share link.
+  shareLinks: boolean;
   busy: boolean;
   reload: () => void;
   joinGroup: (node: Node, group: string) => void;
@@ -56,7 +63,7 @@ type NodeTableInput = {
   chainHops: (node: Node) => string[] | null;
 };
 export function useNodeTable(input: NodeTableInput) {
-  const {names, providers, source, query, reload, joinGroup, onNewGroup, onRemove, canManage, sourceOf, edit, inInclude, all, chainHops} = input;
+  const {names, providers, source, query, reload, joinGroup, onNewGroup, onRemove, canManage, shareLinks, sourceOf, edit, inInclude, all, chainHops} = input;
   const t = useT();
   const lang = useLang();
   const locale = LOCALE[lang];
@@ -104,6 +111,8 @@ export function useNodeTable(input: NodeTableInput) {
     () => nodeRows(nodes, search, activeGroup, activeProtocol, sort, contains, locale),
     [nodes, search, activeGroup, activeProtocol, sort, contains, locale]
   );
+  // Read from every source's nodes, so the column does not come and go with the source on show.
+  const showStability = useMemo(() => reportsStability(all), [all]);
   const entries = useMemo(() => input.joinable.map(entry => ({...entry, names: new Set(namedIn(entry))})), [input.joinable]);
   const canCreate = source.writable && !source.busy && !!source.groupTarget;
   const inlineProviders = useMemo(() => new Set(providers.filter(provider => provider.kind === 'inline').map(provider => provider.id)), [providers]);
@@ -131,12 +140,28 @@ export function useNodeTable(input: NodeTableInput) {
         return entries.filter(entry => !entry.names.has(node.name) && !joined.has(entry.name)).map(entry => ({id: entry.name, label: entry.name}));
       },
       join: (key: string) => (key === '/new' ? onNewGroup(node) : joinGroup(node, key)),
+      // The link holds the node's credentials, so it is read when asked for, goes to the clipboard and is kept nowhere.
+      shareLink:
+        shareLinks && !isBuiltinOutbound(node.protocol)
+          ? () =>
+              void copyLater(
+                getApi()
+                  .nodeShareLink(node.id)
+                  .then(({link}) => link)
+              ).then(
+                copied => toast(copied ? 'positive' : 'negative', copied ? t('ui.copied') : t('nodes.shareLinkError', {name: node.name})),
+                error => {
+                  const unsupported = error instanceof ApiError && error.status === 422;
+                  toastFailure(error, t, t(unsupported ? 'nodes.shareLinkUnsupported' : 'nodes.shareLinkError', {name: node.name}));
+                }
+              )
+          : null,
       removable: canManage && typeof node.provider_id === 'string' && inlineProviders.has(node.provider_id),
       removeReason: inInclude(node) ? t('nodes.removeInclude') : null,
       remove: () => onRemove(node),
       edit: edit(node)
     }),
-    [names, lang, sourceOf, choices, runProbe, t, entries, onNewGroup, joinGroup, canManage, inlineProviders, onRemove, inInclude, edit]
+    [names, lang, sourceOf, choices, runProbe, t, entries, onNewGroup, joinGroup, canManage, inlineProviders, onRemove, inInclude, edit, shareLinks]
   );
   // Apart from the rows, so a hop's health changing rebuilds only the chains' details.
   const chains = useMemo(
@@ -167,7 +192,9 @@ export function useNodeTable(input: NodeTableInput) {
     () => members.filter(node => (!selectedKeys.size || selectedKeys.has(node.id)) && choices(node).length > 0),
     [members, choices, selectedKeys]
   );
-  const removable = new Set(rows.filter(row => selectedKeys.has(row.id) && row.removable && !row.removeReason).map(row => row.id));
+  const removable = new Set(
+    rows.filter(row => selectedKeys.has(row.id) && row.removable && !row.removeReason && input.batchNodes.has(row.id)).map(row => row.id)
+  );
   const clearSelection = () => setSelected({scope: selectionScope, keys: new Set<string>()});
   const onSelectionChange = (keys: Selection) =>
     setSelected({scope: selectionScope, keys: keys === 'all' ? new Set(rows.map(row => row.id)) : (keys as Set<string>)});
@@ -186,6 +213,7 @@ export function useNodeTable(input: NodeTableInput) {
   };
   return {
     rows,
+    showStability,
     chains,
     traffic,
     selection: {keys: selectedKeys, onChange: onSelectionChange},
@@ -261,6 +289,8 @@ export function useNodeTable(input: NodeTableInput) {
   };
 }
 export type NodeTableView = {
+  // False where no node reports its recent probes, and the table has no column for them.
+  showStability: boolean;
   chains: ReadonlyMap<string, ReturnType<typeof chainHopsView>>;
   traffic: ReadonlyMap<string, OutboundTraffic | null>;
   selection: {keys: Set<string>; onChange: (keys: Selection) => void};
@@ -274,6 +304,7 @@ export type NodeTableView = {
     protocol: string;
     latency: string;
     latencyClass: string;
+    stability: string;
     groups: string;
     groupLinks: Array<{id: string; label: string; href: string}>;
     probeKinds: Array<{label: string; value: string; tone: string; at: string}>;
@@ -290,6 +321,8 @@ export type NodeTableView = {
     removeReason: string | null;
     remove: () => void;
     edit: (() => void) | null;
+    // Null where the backend writes no share link, and for a built-in outbound, which has none.
+    shareLink: (() => void) | null;
   }>;
   // The node whose probe is running; while one runs, every probe button waits.
   probeBusy: string | null;

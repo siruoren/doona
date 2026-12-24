@@ -34,6 +34,10 @@ test('all supported DNS types are queried in bounded batches and shown together'
   const api = createMockApi();
   const capabilities = await api.capabilities();
   for (const resource of Object.values(capabilities.resources)) resource.available = false;
+  // honk's own resources are nested under `x-honk`; none of them is offered here either.
+  for (const resource of Object.values((capabilities.extensions?.['x-honk'] ?? {}) as Record<string, {available?: boolean}>)) {
+    if (resource && typeof resource === 'object') resource.available = false;
+  }
   capabilities.resources.dns_query.available = true;
   capabilities.resources.dns_query.record_types = ['A', 'AAAA', 'TXT'];
   capabilities.resources.dns_query.limits!.max_types_per_request = 1;
@@ -91,6 +95,7 @@ test('DNS logs load older pages and export only loaded records', async ({page}) 
   await page.route('**/api/v1/runtime/traffic/history?*', async route => route.fulfill({json: await api.trafficHistory()}));
   await page.route('**/api/v1/config', async route => route.fulfill({json: await api.config()}));
   await page.route('**/api/v1/groups', async route => route.fulfill({json: await api.groups()}));
+  await page.route('**/api/v1/providers?*', async route => route.fulfill({json: await api.providers()}));
   await page.route('**/api/v1/runtime', async route => route.fulfill({json: await api.runtime()}));
   await page.route('**/api/v1/dns/log?*', async route => {
     const params = new URL(route.request().url()).searchParams;
@@ -389,7 +394,9 @@ test('an older page the backend cannot hold a snapshot for starts the log again 
 });
 
 test('a query goes to the upstream picked from the configured ones, or to the routed one on Automatic', async ({page}) => {
-  const {api, handlers} = await mockBackend(page);
+  const {api, handlers, capabilities} = await mockBackend(page);
+  // A backend without honk's upstream list, as dae: the choice comes from the configuration.
+  (capabilities.extensions!['x-honk'] as {dns_upstreams: {available: boolean}}).dns_upstreams.available = false;
   const sent: Array<Record<string, unknown>> = [];
   handlers['POST dns/query'] = async request => {
     const body = request.postDataJSON();
@@ -444,6 +451,88 @@ test('a query goes to the upstream picked from the configured ones, or to the ro
   await refreshConfig();
   await expect(page.getByRole('button', {name: /Type$/})).toBeVisible();
   await expect(picker).toHaveCount(0);
+});
+
+test("honk's effective upstreams fill the query tab's choice, in its name order", async ({page}) => {
+  const {requests} = await mockBackend(page);
+  await page.goto('/#/dns?tab=query&domain=example.com&type=A');
+  const picker = page.getByRole('button', {name: /Upstream$/});
+  await picker.click();
+  await expect(page.getByRole('option')).toHaveText(['Automatic', 'alidns', 'cloudflare']);
+  expect(requests.some(request => new URL(request.url()).pathname === '/api/v1/x-honk/dns/upstreams')).toBe(true);
+});
+
+test("the statistics list honk's DNS counters, and a backend without them lists none", async ({page}) => {
+  await page.setViewportSize({width: 1440, height: 900});
+  const {requests, capabilities} = await mockBackend(page);
+  await page.goto('/#/dns');
+  const card = page.getByRole('region', {name: 'Counters', exact: true});
+  await expect(card.locator('.rp-kv > div').filter({hasText: /^Hit/})).toContainText('48,210');
+  await expect(card.locator('.rp-kv > div').filter({hasText: /^Upstream queries avoided/})).toContainText('2,906');
+  await expect(card.getByText(/^Since /)).toBeVisible();
+  (capabilities.extensions!['x-honk'] as {dns_stats: {available: boolean}}).dns_stats.available = false;
+  requests.length = 0;
+  await page.reload();
+  await expect(page.getByRole('region', {name: 'Cache', exact: true})).toBeVisible();
+  await expect(page.getByRole('region', {name: 'Counters', exact: true})).toHaveCount(0);
+  expect(requests.some(request => new URL(request.url()).pathname === '/api/v1/x-honk/dns/stats')).toBe(false);
+});
+
+test('without the log the page keeps its tabs and cards, and each empty one says why', async ({page}) => {
+  const {requests, capabilities} = await mockBackend(page);
+  capabilities.resources.dns_log.available = false;
+  await page.goto('/#/dns');
+  await expect(page.getByRole('tab')).toHaveText(['Statistics', 'Resolution log', 'Cache', 'Query', 'Upstream servers']);
+  await expect(page.getByRole('tab', {name: 'Statistics', exact: true})).toHaveAttribute('aria-selected', 'true');
+  const why = 'DNS log: turned off in the configuration';
+  await expect(page.getByRole('status').filter({hasText: why})).toBeVisible();
+  await page.getByRole('button', {name: 'How to turn on', exact: true}).click();
+  const help = page.getByRole('dialog', {name: 'How to turn on'});
+  await expect(help.locator('pre')).toHaveText('experimental {\n  native_api {\n    record_dns_log: true\n  }\n}');
+  await expect(help.getByRole('link', {name: /^DNS log: requirements/})).toHaveAttribute('href', /#req-dns-log$/);
+  await page.keyboard.press('Escape');
+  for (const name of ['Upstream query latency', 'Top queries']) await expect(page.getByRole('region', {name, exact: true})).toContainText(why);
+  await expect(page.locator('.rp-facts > div').filter({hasText: /^P95/})).toContainText('—');
+  await expect(page.locator('.rp-facts > div').filter({hasText: /^Cache hit rate/})).toContainText('84%');
+  // Failed of all queries the counters saw, 95 of 58,010, and said so.
+  await expect(page.locator('.rp-facts > div').filter({hasText: /^Failure rate/})).toContainText('<1%Since honk started');
+  await expect(page.getByRole('region', {name: 'Outcomes', exact: true}).locator('.legend li').first()).toContainText('90%');
+  await expect(page.getByRole('region', {name: 'Cache', exact: true})).toBeVisible();
+  await expect(page.getByRole('region', {name: 'Counters', exact: true})).toContainText('48,210');
+  // A backend without the counters has no outcomes either.
+  (capabilities.extensions!['x-honk'] as {dns_stats: {available: boolean}}).dns_stats.available = false;
+  await page.reload();
+  await expect(page.getByRole('region', {name: 'Outcomes', exact: true})).toContainText(why);
+  await expect(page.getByRole('region', {name: 'Counters', exact: true})).toHaveCount(0);
+  await page.goto('/#/dns?tab=log');
+  await expect(page.getByRole('tab', {name: 'Resolution log', exact: true})).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByRole('tabpanel', {name: 'Resolution log'})).toContainText(why);
+  await expect(page.getByRole('tabpanel', {name: 'Resolution log'}).getByRole('button', {name: 'How to turn on'})).toBeVisible();
+  expect(requests.some(request => new URL(request.url()).pathname === '/api/v1/dns/log')).toBe(false);
+  // A query cannot use a device, so its link opens the log; a domain opens the query.
+  await page.goto('/#/dns?device=10.0.0.2');
+  await expect(page.getByRole('tabpanel', {name: 'Resolution log'})).toContainText(why);
+  await page.goto('/#/dns?domain=example.com');
+  await expect(page.getByRole('tab', {name: 'Query', exact: true})).toHaveAttribute('aria-selected', 'true');
+});
+
+test('a DNS log set to Off in Settings links the setting that records it', async ({page}) => {
+  const {api, handlers} = await mockBackend(page);
+  const [settings, log] = [await api.runtimeSettings(), await api.dnsLog()];
+  settings.recording!.dns_log = {allowed: true, mode: 'off', active: false};
+  handlers['GET runtime/settings'] = async () => settings;
+  handlers['GET dns/log'] = async () => ({...log, records: [], total: 0, next_cursor: null});
+  await page.goto('/#/dns?tab=log');
+  await expect(page.getByText('DNS log: turned off in Settings')).toBeVisible();
+  await expect(page.getByRole('link', {name: 'Recording settings', exact: true})).toHaveAttribute('href', '#/settings?card=runtime');
+  await expect(page.getByRole('grid')).toHaveCount(0);
+  // A link that filters the log gives the same reason, not a filter without a match.
+  for (const filter of ['domain=example.com', 'device=10.0.0.2']) {
+    await page.goto(`/#/dns?${filter}`);
+    await expect(page.getByRole('tab', {name: 'Resolution log', exact: true})).toHaveAttribute('aria-selected', 'true');
+    await expect(page.getByText('DNS log: turned off in Settings')).toBeVisible();
+    await expect(page.getByText('No matching resolutions')).toHaveCount(0);
+  }
 });
 
 test('a failed query stays on the query tab', async ({page}) => {
@@ -538,11 +627,20 @@ test('the statistics lead to the DNS configuration, the cache and the log filter
   await expect(page.getByRole('grid', {name: 'Resolution log'}).getByRole('rowheader').first()).toContainText(name);
 });
 
-test('the resolution log toolbar opens the DNS rules', async ({page}) => {
+test('the DNS page and the DNS rules link to each other', async ({page}) => {
   await page.setViewportSize({width: 1440, height: 900});
   await page.goto('/#/dns?tab=log');
-  await page.getByRole('button', {name: 'DNS rules', exact: true}).click();
+  await page.getByRole('link', {name: 'DNS rules', exact: true}).click();
   await expect(page).toHaveURL(/#\/rules\?tab=dns$/);
+  await page.getByRole('link', {name: 'DNS statistics', exact: true}).click();
+  await expect(page).toHaveURL(/#\/dns\?tab=stats$/);
+  await expect(page.getByRole('tab', {name: 'Statistics', exact: true})).toHaveAttribute('aria-selected', 'true');
+  await page.goBack();
+  await expect(page).toHaveURL(/#\/rules\?tab=dns$/);
+  // The link belongs to the DNS tab alone.
+  await page.getByRole('tab', {name: 'Routing rules', exact: true}).click();
+  await expect(page.getByRole('link', {name: 'DNS statistics', exact: true})).toHaveCount(0);
+  await page.goBack();
   await page.goBack();
   await expect(page).toHaveURL(/#\/dns\?tab=log$/);
 });

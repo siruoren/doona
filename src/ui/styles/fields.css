@@ -15,10 +15,6 @@
   display: contents;
 }
 
-.rp-muted {
-  color: var(--rp-muted);
-}
-
 /* Keyboard focus must scroll the control's hidden input and painted mark together. */
 .rp-radio,
 .rp-switch {
@@ -72,11 +68,6 @@
   column-gap: var(--rp-space-2);
   inline-size: min(100%, 240px);
 }
-.rp-range .lbl {
-  font-size: var(--rp-text-xs);
-  line-height: var(--rp-line-caption);
-  color: var(--rp-subtle);
-}
 .rp-range .out {
   text-align: end;
   font-variant-numeric: tabular-nums;
@@ -126,7 +117,7 @@
   outline: var(--rp-focus-width) solid var(--rp-focus-color);
   outline-offset: 2px;
 }
-.rp-range[data-disabled] .lbl {
+.rp-range[data-disabled] .rp-label {
   color: var(--rp-muted);
 }
 .rp-range[data-disabled] .track::before,
@@ -180,7 +171,7 @@
   outline: none;
 }
 .rp-radio[data-focus-visible] .rp-radio-mark {
-  outline: 2px solid var(--rp-accent);
+  outline: var(--rp-focus-width) solid var(--rp-focus-color);
   outline-offset: 2px;
 }
 .rp-radio-text {
@@ -250,7 +241,7 @@
   visibility: visible;
 }
 .rp-checkbox[data-focus-visible] .rp-checkbox-mark {
-  outline: 2px solid var(--rp-accent);
+  outline: var(--rp-focus-width) solid var(--rp-focus-color);
   outline-offset: 2px;
 }
 .rp-radios > .rp-label:last-child {
@@ -330,8 +321,7 @@
 .rp-input:focus-within {
   border-color: var(--rp-text);
 }
-.rp-field > label:not(.rp-switch),
-.rp-field .lbl {
+.rp-field > label:not(.rp-switch) {
   font-size: var(--rp-text-xs);
   line-height: var(--rp-line-caption);
   color: var(--rp-subtle);
@@ -350,6 +340,11 @@
   color: var(--rp-text);
   cursor: pointer;
   min-width: 120px;
+}
+/* The value takes what the button leaves beside its chevron and cuts with an ellipsis, rather than running over the next control. */
+.rp-selectbtn > .react-aria-SelectValue {
+  display: flex;
+  min-width: 0;
 }
 /* A picker with controls beside it: the trigger takes what the controls leave of the row, which does not wrap. */
 .rp-picker .rp-toolbar {

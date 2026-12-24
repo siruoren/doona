@@ -162,11 +162,25 @@ h3.rp-label {
   border-color: var(--rp-notice);
 }
 .rp-alert:focus-visible {
-  outline: 2px solid var(--rp-accent);
+  outline: var(--rp-focus-width) solid var(--rp-focus-color);
   outline-offset: 2px;
 }
 .rp-alert-title {
   font-weight: 600;
+}
+/* The close button sits in the top end corner, centred on the first line; the text and action stop short of it. */
+.rp-alert.closable {
+  position: relative;
+  padding-inline-end: calc(var(--rp-control) + 2 * var(--rp-space-2));
+}
+.rp-alert > .close {
+  position: absolute;
+  inset-block-start: calc(var(--rp-space-3) + 0.5lh - var(--rp-control) / 2);
+  inset-inline-end: var(--rp-space-2);
+}
+.rp-alert > .close > svg {
+  width: 12px;
+  height: 12px;
 }
 /* Many dark palettes give links the text colour, so a link inside an alert keeps S2's underline to read as a link. */
 .rp-alert .rp-link {
@@ -293,6 +307,17 @@ h3.rp-label {
 .rp-item[data-disabled] {
   opacity: 0.5;
   cursor: default;
+}
+/* A disabled row's description can say why, so it stays readable: the rest dims without it. */
+.rp-item[data-disabled]:has(.desc) {
+  opacity: 1;
+}
+.rp-item[data-disabled]:has(.desc) :is(.rp-item > :not(.rp-item-text), .rp-item-text > [slot='label']) {
+  opacity: 0.5;
+}
+.rp-item[data-disabled]:has(.desc) .rp-item-text > [slot='label'] {
+  display: flex;
+  flex-direction: column;
 }
 /* Tiles, tags and selected or group rows paint the overlay or the selected tint, where a palette's
    subtle or a tone can fall under 4.5:1: text inside them reads the tile tokens. Names stay bold and secondary lines
@@ -480,7 +505,7 @@ svg[tabindex]:focus:not(:focus-visible) {
   background: var(--rp-overlay);
 }
 .rp-card:has(.rp-tile-val > .rp-link[data-focus-visible]) {
-  outline: 2px solid var(--rp-accent);
+  outline: var(--rp-focus-width) solid var(--rp-focus-color);
   outline-offset: 2px;
 }
 @media (max-width: 599.98px) {

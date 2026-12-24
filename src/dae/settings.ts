@@ -1,6 +1,6 @@
 import {LocalError} from '../api/error';
 import type {Key} from '../i18n';
-import {blockFields, isQuotable, quote, scanConfig, unquote} from './text';
+import {applyEdits, blockFields, isQuotable, quote, scanConfig, unquote, type Edit} from './text';
 
 // The headed groups a settings form shows, in order.
 export const settingGroups = {
@@ -21,6 +21,7 @@ export type SettingField = {
   bareItems?: boolean;
   choices?: readonly string[];
   units?: readonly string[];
+  help?: Key;
 };
 export type SettingsSection = {name: string; fields: readonly SettingField[]};
 // A setting edits in a number field when it takes only a whole number within a safe integer; one written in hex, one that
@@ -89,7 +90,7 @@ export function writeSettings(text: string, section: SettingsSection, index: num
   const {blocks, tokens} = scanConfig(text);
   const block = blocks.filter(block => block.name === section.name)[index];
   const fields = block ? blockFields(text, block, tokens) : [];
-  const edits: Array<{from: number; to: number; text: string}> = [];
+  const edits: Edit[] = [];
   const added: string[] = [];
   const indent = (block && text.slice(block.open + 1, block.close).match(/\n([ \t]+)\S/)?.[1]) || '  ';
   for (const [key, value] of Object.entries(patch)) {
@@ -112,6 +113,5 @@ export function writeSettings(text: string, section: SettingsSection, index: num
     if (block) edits.push({from: block.close, to: block.close, text: newline + body});
     else edits.push({from: text.length, to: text.length, text: `${text && !text.endsWith('\n') ? newline : ''}${section.name} {${newline}${body}}${newline}`});
   }
-  for (const edit of edits.sort((a, b) => b.from - a.from)) text = text.slice(0, edit.from) + edit.text + text.slice(edit.to);
-  return text;
+  return applyEdits(text, edits);
 }

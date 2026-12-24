@@ -1,5 +1,6 @@
 import {test as base, expect, type Download, type Locator, type Page, type Request, type Route} from '@playwright/test';
 import {createMockApi} from '../mock';
+import {honkConfig} from '../src/api/engines/honkConfig';
 import {ApiError} from '../src/api/error';
 import {sha256} from '../src/api/hash';
 import type {OperationAccepted} from '../src/api/model';
@@ -354,7 +355,7 @@ export const query = (request: Request) => {
   return params as never;
 };
 
-export async function mockBackend(page: Page, options: {faults?: boolean; includedRule?: boolean} = {}) {
+export async function mockBackend(page: Page, options: {faults?: boolean; includedRule?: boolean; secret?: boolean} = {}) {
   if (isLive) throw new Error('mockBackend is forbidden in live mode; use the live backend or skip with a reason');
   const api = createMockApi(options);
   if (options.includedRule) {
@@ -393,6 +394,9 @@ export async function mockBackend(page: Page, options: {faults?: boolean; includ
     'runtime/memory/history': request => api.memoryHistory(query(request)),
     'runtime/traffic/history': request => api.trafficHistory(query(request)),
     'x-honk/runtime/usage': request => api.usage(query(request) as Parameters<typeof api.usage>[0]),
+    'x-honk/config/revisions': () => api.configRevisions(honkConfig),
+    'x-honk/dns/stats': () => api.dnsStats(),
+    'x-honk/dns/upstreams': () => api.dnsUpstreams(),
     'runtime/outbounds': () => api.runtimeOutbounds()
   };
   await page.route('**/api{,/**}', async route => {
@@ -411,6 +415,7 @@ export async function mockBackend(page: Page, options: {faults?: boolean; includ
       else if (method === 'GET' && parts[0] === 'groups') result = await api.group(parts[1]);
       else if (method === 'GET' && parts[0] === 'nodes' && parts[1]) result = await api.node(parts[1]);
       else if (method === 'POST' && path === 'x-honk/exit-ip') result = await api.exitIp(request.postDataJSON());
+      else if (method === 'POST' && path === 'x-honk/nodes/preview') result = await api.previewNodeLinks(request.postDataJSON().text);
       else if (method === 'GET' && parts[0] === 'operations') result = await api.operation(parts[1]);
       else if (method === 'GET' && parts[0] === 'config' && parts[1] === 'sources') {
         result = (await api.config()).sources.find(source => source.id === parts[2]);
@@ -418,11 +423,14 @@ export async function mockBackend(page: Page, options: {faults?: boolean; includ
       } else if (method === 'POST' && path === 'config/validate') result = await api.validateConfig(request.postDataJSON());
       else if (method === 'PUT' && parts[0] === 'config' && parts[1] === 'sources')
         result = await api.replaceConfigSource(parts[2], request.postDataJSON().content, request.headers()['if-match']);
+      else if (method === 'PUT' && path.startsWith('x-honk/config/sources/') && parts[4] === 'sections')
+        result = await api.replaceConfigSection(parts[3], parts[5] as 'routing' | 'dns', request.postDataJSON().content, request.headers()['if-match']);
       else if (method === 'PUT' && parts[0] === 'groups' && parts[2] === 'selection') result = await api.selectGroup(parts[1], request.postDataJSON());
       else if (method === 'DELETE' && parts[0] === 'groups' && parts[2] === 'selection')
         result = await api.clearGroupOverride(parts[1], url.searchParams.get('network') as 'tcp' | 'udp' | 'both');
       else if (method === 'PATCH' && parts[0] === 'groups' && parts[2] === 'config' && parts.length === 3)
         result = await api.patchGroup(parts[1], request.postDataJSON(), request.headers()['if-match']);
+      else if (method === 'POST' && path === 'groups') result = await api.createGroup(request.postDataJSON());
       else if (method === 'POST' && path === 'probes') result = await api.startProbe(request.postDataJSON());
       else if (method === 'POST' && path === 'providers') result = await api.createProvider(request.postDataJSON());
       else if (method === 'POST' && parts[0] === 'providers' && parts[2] === 'refresh') result = await api.refreshProvider(parts[1]);
@@ -591,6 +599,45 @@ export function setupIncludedRouting({api, handlers}: Pick<Awaited<ReturnType<ty
     };
 }
 
+// The mock models only the request and response lists, so the flat list is read here from the source as it stands.
+export async function setupFlatDns({api, handlers, requests}: Pick<Awaited<ReturnType<typeof mockBackend>>, 'api' | 'handlers' | 'requests'>) {
+  const main = async () => (await api.config()).sources.find(source => source.id === 'src-main')!;
+  const source = await main();
+  const flat = `  resolver {
+    smart_cn: fallback(alidns, cloudflare) -> ttl(60..)
+  }
+  routing {
+    qname(geosite: cn) -> alidns
+    qtype(HTTPS) -> Smart_CN -> ttl(60..300) |> prefer(ipv4) # keep
+    qtype(TXT) -> alidns
+      -> ttl(90)
+    fallback: smart_cn
+  }
+}
+`;
+  const content = source.content!.replace(/ {2}routing \{\n {4}request \{[\s\S]*?\n {2}\}\n\}\n/, flat);
+  await api.pollOperation(await api.replaceConfigSource(source.id, content, `"${source.content_sha256}"`));
+  handlers['GET dns/rules'] = async () => {
+    const rules = await api.dnsRules();
+    const lines = (await main()).content!.split('\n');
+    const start = lines.indexOf('  routing {') + 1;
+    const routing = lines.slice(start, lines.indexOf('  }', start)).flatMap((text, i) => {
+      if (/^\s*->/.test(text)) return [];
+      const next = lines[start + i + 1];
+      const expression = text.replace(/ #.*/, '').trim() + (/^\s*->/.test(next) ? ` ${next.trim()}` : '');
+      return [{kind: expression.startsWith('fallback:') ? ('fallback' as const) : ('rule' as const), expression, line: start + i + 1}];
+    });
+    return {
+      ...rules,
+      request: [{...rules.request.at(-1)!, source: null}],
+      response: [{...rules.response.at(-1)!, source: null}],
+      routing: routing.map(({line, ...rule}, index) => ({...rule, index, target: '[]', source: {file: 'config.dae', source_id: 'src-main', line, column: 5}}))
+    };
+  };
+  const written = () => requests.filter(item => item.method() === 'PUT').map(item => (item.postDataJSON() as {content: string}).content);
+  return {content, written};
+}
+
 // Every first-load state, the progress circle's and the skeletons', so a test can wait for a page's data to arrive.
 export const loadingState =
   ':is(.rp-empty[role=status], .rp-skeleton, .rp-skeleton-body, .rp-skeleton-cards, .rp-page-skeleton, .rp-skeleton-group, .rp-table-skeleton, .rp-facts:has(> [role=status]))';
@@ -610,3 +657,10 @@ export async function tableGeometry(page: Page) {
 // Headers for a deliberately failed chunk: WebKit keeps a failed module URL in its memory cache across a reload unless the
 // response varies on everything, and `no-store` alone does not stop it.
 export const uncachedFailure = {'cache-control': 'no-store', vary: '*'};
+
+// The source editor's Apply lists the changes in a dialog; its own Apply writes them.
+export const confirmApply = (page: Page) =>
+  page
+    .getByRole('dialog', {name: /^Changes to /})
+    .getByRole('button', {name: 'Apply', exact: true})
+    .click();

@@ -19,12 +19,12 @@ import {
 import {ApiError} from '../../api/error';
 const t: Translator = (key, params) => translate('en', key, params);
 it('validates numeric bounds and writes typed partial patches without losing sibling edits', () => {
-  expect(numericFieldView('flows.max_flows', '63', 64, 128, 'en-US', t).invalid).toBe(true);
-  expect(numericFieldView('flows.max_flows', '128', 64, 128, 'en-US', t).invalid).toBe(false);
-  expect(numericFieldView('flows.max_flows', '129', 64, 128, 'en-US', t).invalid).toBe(true);
-  expect(numericFieldView('flows.retention_seconds', '1.5', 1, undefined, 'en-US', t).invalid).toBe(true);
-  expect(numericFieldView('flows.max_flows', '100', 64, undefined, 'en-US', t).description).toBe('At least 64');
-  expect(numericFieldView('flows.max_flows', '1', 1, undefined, 'en-US', t).invalid).toBe(false);
+  expect(numericFieldView('flows.max_flows', '63', 64, 128, t).invalid).toBe(true);
+  expect(numericFieldView('flows.max_flows', '128', 64, 128, t).invalid).toBe(false);
+  expect(numericFieldView('flows.max_flows', '129', 64, 128, t).invalid).toBe(true);
+  expect(numericFieldView('flows.retention_seconds', '1.5', 1, undefined, t).invalid).toBe(true);
+  expect(numericFieldView('flows.max_flows', '100', 64, undefined, t).description).toBe('At least 64');
+  expect(numericFieldView('flows.max_flows', '1', 1, undefined, t).invalid).toBe(false);
   const patch: RuntimeSettingsPatch = {log: {level: 'debug'}};
   numericAccess['log.buffered_records'].write(patch, 128);
   numericAccess['flows.max_flows'].write(patch, 256);
@@ -37,7 +37,7 @@ it('validates numeric bounds and writes typed partial patches without losing sib
 it('distinguishes connection errors from successful status', () => {
   const view = profileView([{id: 'a', name: 'Home'}], {key: 'settings.httpError', params: {status: 503}, error: true, requestId: 'req-1'}, t, 'en');
   expect(view.choices).toEqual([{id: 'a', label: 'Home'}]);
-  expect(view.result).toMatchObject({role: 'alert', error: true});
+  expect(view.result).toMatchObject({error: true});
   expect(view.result?.text).toContain('503');
   expect(view.result?.request).toContain('req-1');
   expect(view.result?.link).toBeUndefined();
@@ -132,7 +132,7 @@ it('says a geodata update needs its status, and nothing while it loads', () => {
 
 import {hookHarness} from '../../store/testHelpers';
 import {useBackendForm} from './useBackendForm';
-import {writeProfiles} from '../../api/profiles';
+import {readProfiles, writeProfiles} from '../../api/profiles';
 import {replaceAddress} from '../../shell/route';
 import {toast} from '../../ui/ui';
 vi.mock('react', async original => ({
@@ -143,11 +143,23 @@ vi.mock('react', async original => ({
   useLayoutEffect: () => undefined
 }));
 vi.mock('../../shell/preferences', () => ({
-  readSettings: () => ({api: 'mock', token: '', activeId: 'demo', profiles: [{id: 'demo', name: 'Demo', api: 'mock', token: ''}]})
+  readSettings: () => ({
+    api: 'mock',
+    token: '',
+    activeId: 'demo',
+    profiles: [
+      {id: 'demo', name: 'Demo', api: 'mock', token: ''},
+      {id: 'home', name: 'Home', api: 'http://home.test', token: ''}
+    ]
+  })
 }));
-vi.mock('../../shell/draft', () => ({useDraftGuard: () => ({clear: vi.fn(), leave: (action: () => void) => action()})}));
+const leave = vi.hoisted(() => vi.fn<(action: () => void) => void>());
+vi.mock('../../shell/draft', () => ({useDraftGuard: () => ({clear: vi.fn(), leave: (action: () => void) => action()}), useLeave: () => leave}));
 vi.mock('../../shell/route', async original => ({...(await original<typeof import('../../shell/route')>()), replaceAddress: vi.fn()}));
-vi.mock('../../api/profiles', async original => ({...(await original<typeof import('../../api/profiles')>()), writeProfiles: vi.fn()}));
+vi.mock('../../api/profiles', async original => {
+  const actual = await original<typeof import('../../api/profiles')>();
+  return {...actual, readProfiles: vi.fn(actual.readProfiles), writeProfiles: vi.fn()};
+});
 vi.mock('../../api/session', () => ({dropOrphanSession: vi.fn()}));
 vi.mock('../../ui/ui', async original => ({...(await original<typeof import('../../ui/ui')>()), toast: vi.fn()}));
 vi.mock('../../i18n', async original => ({...(await original<typeof import('../../i18n')>()), useT: () => t}));
@@ -168,6 +180,32 @@ it('refuses an invalid backend URL without persisting or scheduling a saved toas
   expect(setItem).not.toHaveBeenCalled();
   expect(toast).not.toHaveBeenCalled();
   expect(reload).not.toHaveBeenCalled();
+});
+it('leaves the question about unsaved edits to the shell when the profile is switched', () => {
+  hookHarness.reset();
+  vi.mocked(writeProfiles).mockClear();
+  vi.stubGlobal('sessionStorage', {setItem: vi.fn()});
+  vi.stubGlobal('location', {reload: vi.fn()});
+  const read = () => hookHarness.render(() => useBackendForm(''));
+  read().changeApi('https://router.test');
+  read().switchProfile('home');
+  expect(writeProfiles).not.toHaveBeenCalled();
+  expect(leave).toHaveBeenCalledOnce();
+  vi.mocked(readProfiles).mockReturnValueOnce({profiles: [{id: 'home', name: 'Home', api: 'http://home.test', token: ''}], activeId: 'demo'});
+  leave.mock.calls[0][0]();
+  expect(writeProfiles).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({activeId: 'home'}));
+});
+it('stays on its profile when the one to switch to was deleted while the question was open', () => {
+  hookHarness.reset();
+  vi.mocked(writeProfiles).mockClear();
+  vi.mocked(toast).mockClear();
+  leave.mockClear();
+  const read = () => hookHarness.render(() => useBackendForm(''));
+  read().switchProfile('home');
+  vi.mocked(readProfiles).mockReturnValueOnce({profiles: [], activeId: ''});
+  leave.mock.calls[0][0]();
+  expect(writeProfiles).not.toHaveBeenCalled();
+  expect(toast).toHaveBeenCalledExactlyOnceWith('warning', t('settings.switchProfileGone'));
 });
 it.each(['activity', 'settings'] as const)('sends a changed connection through a protected page when the start page is %s', start => {
   hookHarness.reset();

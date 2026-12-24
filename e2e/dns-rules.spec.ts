@@ -1,4 +1,4 @@
-import {expect, mockBackend, test} from './fixtures';
+import {expect, mockBackend, setupFlatDns, test} from './fixtures';
 
 const section = (page: import('@playwright/test').Page, name: string) => page.getByRole('region', {name, exact: true});
 const rows = (page: import('@playwright/test').Page, name: string) => section(page, name).locator('.rp-table [role=rowgroup]:last-child [role=row][data-key]');
@@ -36,6 +36,92 @@ test('the DNS rules tab lists request and response rules, each ending with its f
   await expect(request.first().getByRole('button', {name: 'Open config file', exact: true})).toBeVisible();
   await request.first().getByRole('button', {name: 'Edit rule', exact: true}).click();
   await expect(page.getByRole('dialog').getByRole('textbox', {name: 'Values'})).toHaveValue('category-ads-all');
+});
+
+test('a flat DNS routing configuration lists its pipeline in place of request and response', async ({page}) => {
+  const {api, handlers} = await mockBackend(page);
+  const rules = await api.dnsRules();
+  const source = {file: 'config.dae', source_id: 'src-main', line: 30, column: 7};
+  const row = (index: number, kind: 'rule' | 'fallback', expression: string) => ({index, kind, expression, target: '[]', source});
+  handlers['GET dns/rules'] = async () => ({
+    ...rules,
+    request: [{...rules.request.at(-1)!, source: null}],
+    response: [{...rules.response.at(-1)!, source: null}],
+    routing: [row(0, 'rule', 'qname(geosite: cn) -> cn_direct'), row(1, 'fallback', 'fallback: smart_cn')],
+    node_host: [row(0, 'rule', 'subtag(harbor) -> alidns')],
+    resolvers: [{resolver: 'smart_cn', response: [row(0, 'rule', 'rcode(servfail) -> reject')]}]
+  });
+  await page.goto('/#/rules?tab=dns');
+  const routing = rows(page, 'DNS routing rules');
+  await expect(routing).toHaveCount(2);
+  await expect(routing.first()).toContainText('cn_direct');
+  await expect(rows(page, 'Node address rules')).toHaveCount(1);
+  await expect(rows(page, 'Response rules of resolver smart_cn')).toHaveCount(1);
+  await expect(section(page, 'Request rules')).toHaveCount(0);
+  await expect(section(page, 'Response rules')).toHaveCount(0);
+  // Only the routing list is edited; here its lines do not hold what is listed, so its actions are off.
+  for (const name of ['Node address rules', 'Response rules of resolver smart_cn'])
+    await expect(section(page, name).getByRole('button', {name: /^(Add|Edit|Remove) rule$/})).toHaveCount(0);
+  await expect(section(page, 'DNS routing rules').getByRole('button', {name: 'Add rule', exact: true})).toBeDisabled();
+  await expect(routing.first().getByRole('button', {name: 'Edit rule', exact: true})).toBeDisabled();
+  await expect(section(page, 'DNS routing rules').getByRole('link', {name: 'Resolution log', exact: true})).toBeVisible();
+  await routing.first().getByRole('button', {name: 'Open config file', exact: true}).click();
+  await expect(page).toHaveURL(/#\/config\?tab=source&source=src-main&line=30$/);
+});
+
+test('a flat DNS routing rule is added before the fallback', async ({page}) => {
+  const {content, written} = await setupFlatDns(await mockBackend(page));
+  await page.goto('/#/rules?tab=dns');
+  await section(page, 'DNS routing rules').getByRole('button', {name: 'Add rule', exact: true}).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('radio', {name: 'Expression', exact: true}).click();
+  await dialog.getByRole('textbox', {name: 'Condition'}).fill('subtag(harbor)');
+  await expect(dialog.getByRole('button', {name: 'Add rule', exact: true})).toBeDisabled();
+  await dialog.getByRole('textbox', {name: 'Condition'}).fill('ingress(bind)');
+  await dialog.getByRole('button', {name: /Action$/}).click();
+  await expect(page.getByRole('option')).toHaveText([
+    /^cloudflare/,
+    /^alidns/,
+    /^smart_cn/,
+    /^asis/,
+    /^reject/,
+    /^reject\(nodata\)/,
+    /^reject\(nxdomain\)/,
+    /^reject\(refused\)/
+  ]);
+  await page.getByRole('option', {name: /^reject\(nxdomain\)/}).click();
+  await dialog.getByRole('button', {name: 'Add rule', exact: true}).click();
+  await expect(page.locator('.rp-toast.positive', {hasText: 'New rule is in effect'})).toBeVisible();
+  await expect(rows(page, 'DNS routing rules').nth(3)).toContainText('ingress(bind)');
+  expect(written()).toEqual([content.replace('    fallback: smart_cn\n', '    ingress(bind) -> reject(nxdomain)\n    fallback: smart_cn\n')]);
+});
+
+test('editing the condition of a flat DNS rule keeps its chained target', async ({page}) => {
+  const {content, written} = await setupFlatDns(await mockBackend(page));
+  await page.goto('/#/rules?tab=dns');
+  const routing = rows(page, 'DNS routing rules');
+  // A chain over two lines is not edited here.
+  await expect(routing.nth(2).getByRole('button', {name: 'Edit rule', exact: true})).toBeDisabled();
+  await expect(routing.nth(2).getByRole('button', {name: 'Remove rule', exact: true})).toBeDisabled();
+  await routing.nth(1).getByRole('button', {name: 'Edit rule', exact: true}).click();
+  const dialog = page.getByRole('dialog', {name: 'Edit rule'});
+  await expect(dialog.getByRole('button', {name: /Action$/})).toContainText('Smart_CN -> ttl(60..300) |> prefer(ipv4)');
+  await dialog.getByRole('textbox', {name: 'Values'}).fill('AAAA');
+  await dialog.getByRole('button', {name: 'Save', exact: true}).click();
+  await expect(dialog).toBeHidden();
+  await expect(routing.nth(1)).toContainText('qtype(AAAA)');
+  expect(written()).toEqual([content.replace('qtype(HTTPS) -> Smart_CN', 'qtype(AAAA) -> Smart_CN')]);
+});
+
+test('a flat DNS rule is removed from its source', async ({page}) => {
+  const {content, written} = await setupFlatDns(await mockBackend(page));
+  await page.goto('/#/rules?tab=dns');
+  const routing = rows(page, 'DNS routing rules');
+  await routing.first().getByRole('button', {name: 'Remove rule', exact: true}).click();
+  await page.getByRole('alertdialog').getByRole('button', {name: 'Remove rule', exact: true}).click();
+  await expect(page.locator('.rp-toast.positive', {hasText: 'Rule removed'})).toBeVisible();
+  await expect(routing).toHaveCount(3);
+  expect(written()).toEqual([content.replace('    qname(geosite: cn) -> alidns\n', '')]);
 });
 
 test('the DNS rules lead to the resolution log and to the dns section of the configuration', async ({page}) => {

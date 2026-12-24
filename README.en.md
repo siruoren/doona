@@ -86,7 +86,7 @@ Available features depend on the backend’s capabilities and configuration; see
 
 ## Two editions
 
-doona lite is a preview in testing in 0.1.0-rc.8; its pages and behaviour may change. Both editions connect to the same honk with the same administrator credentials.
+doona lite is a preview in testing in 0.1.0-rc.10; its pages and behaviour may change. Both editions connect to the same honk with the same administrator credentials.
 
 | Area               | Standard edition                                        | doona lite (preview)                               |
 | ------------------ | ------------------------------------------------------- | -------------------------------------------------- |
@@ -122,9 +122,9 @@ honk handles proxying; see the [honk node reference](https://github.com/daeunive
 
 ## Latest release
 
-[0.1.0-rc.8](CHANGELOG.md) has 12 entries: 7 additions, 1 change and 4 fixes.
+[0.1.0-rc.10](CHANGELOG.md) has 5 entries: 4 additions and 1 change.
 
-This release adds a Manual tab to the Add node dialog, and new nodes can join groups in the same step. Manual policy groups fold, group members name their subscription, and help links open the manual on daeuniverse.org. Dark Reader no longer recolours doona, links into a setting or card scroll to their target, and page skeletons match the loaded pages.
+This release lets you choose which LAN devices may use the proxy, with Device proxy scope on the Rules page. Groups can be renamed, and with a honk newer than v0.1.0-beta.7 they can also be added and edited in a configuration file that holds a listener secret.
 
 ## Documentation
 

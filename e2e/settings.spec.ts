@@ -36,6 +36,46 @@ test('a pairing link fills the backend draft and removes credentials from the ad
   await expect(page.locator('[name=token]')).toHaveValue('');
 });
 
+test('a pairing link for another backend is saved as its own profile, whose sign-in names the address', async ({page}) => {
+  const home = {id: 'home', name: 'Home', api: 'http://home.test', token: 'home-token'};
+  await page.addInitScript(profile => {
+    if (localStorage.getItem('doona-profiles')) return;
+    localStorage.setItem('doona-profiles', JSON.stringify([profile]));
+    localStorage.setItem('doona-profile', profile.id);
+  }, home);
+  expectLoadFailures(page, /\/api(\/|$)/);
+  await page.route(/\/api(\/.*)?$/, route =>
+    route.fulfill({
+      status: 401,
+      headers: {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*, Authorization'},
+      json: {error: {code: 'authentication_required', message: 'Token required', details: null}, request_id: 'r'}
+    })
+  );
+  await page.goto('/#/settings');
+  const api = page.locator('[name=api]');
+  const token = page.locator('[name=token]');
+  // A saved token stays with its origin: a path keeps it, another origin starts without one.
+  await api.fill('http://home.test/proxy');
+  await expect(token).toHaveValue('home-token');
+  await api.fill('http://router.test');
+  await expect(token).toHaveValue('');
+  await api.fill('http://home.test');
+  await expect(token).toHaveValue('home-token');
+  await page.evaluate(() => {
+    location.hash = '#/settings?api=http://router.test/honk&token=paired';
+  });
+  await expect(token).toHaveValue('paired');
+  // Another backend on the saved origin does not get the saved token.
+  await api.fill('http://home.test/other');
+  await expect(token).toHaveValue('');
+  await api.fill('http://router.test/honk');
+  await token.fill('paired');
+  await Promise.all([page.waitForEvent('load'), page.getByRole('button', {name: t('settings.save'), exact: true}).click()]);
+  await expect(page.locator('.rp-login-note')).toContainText('router.test (http://router.test/honk)');
+  const profiles = await page.evaluate(() => JSON.parse(localStorage.getItem('doona-profiles')!));
+  expect(profiles).toEqual([home, {id: expect.any(String), name: 'router.test', api: 'http://router.test/honk', token: 'paired'}]);
+});
+
 test('leaving a paired draft and staying does not write the token back into the address bar', async ({page}) => {
   await page.goto('/#/settings?api=http://router:9527&token=secret-token');
   await expect(page.locator('[name=token]')).toHaveValue('secret-token');
@@ -623,7 +663,7 @@ test('appearance uses labeled pickers with balanced insets and matching type', a
     expect(control.weight).toBe(controls[0].weight);
   }
   await card
-    .locator('.lbl')
+    .locator('.rp-label')
     .filter({hasText: /^Language$/})
     .click();
   await expect(language).toBeFocused();
@@ -679,6 +719,21 @@ test('the latency probes card shows the unavailable note without probes', async 
   capabilities.resources.probes.available = false;
   await page.goto('/#/settings');
   const card = page.getByRole('region', {name: 'Latency probes', exact: true});
-  await expect(card).toContainText('This backend does not provide latency probes');
+  await expect(card).toContainText('honk is starting or stopping.');
   await expect(card.getByRole('button', {name: /Probe method/})).toHaveCount(0);
+});
+
+test('Discard changes closes the question when Back is pressed while it is open', async ({page}) => {
+  await twoProfiles(page);
+  await page.goto('/#/overview');
+  await page.goto('/#/settings');
+  await page.getByRole('textbox', {name: 'Log records kept', exact: true}).fill('512');
+  await page.getByRole('button', {name: /Profile$/}).click();
+  await page.getByRole('option', {name: /Backend B/}).click();
+  const confirm = page.getByRole('alertdialog', {name: 'Discard changes not applied?'});
+  await expect(confirm).toBeVisible();
+  await page.goBack();
+  await confirm.getByRole('button', {name: 'Discard changes', exact: true}).click();
+  await expect(page).toHaveURL(/#\/overview$/);
+  await expect(confirm).toHaveCount(0);
 });

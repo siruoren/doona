@@ -28,6 +28,7 @@ import {allRegions} from '../../../src/dae/regions';
 import {policyKey} from './describe';
 import {memberName, observedMembers, type HealthFallback} from './groupHealth';
 import {LocaleContext, useMessages} from './i18n';
+import {noticeText} from './state';
 import {regionOf} from './regions';
 import {RowPlaceholder} from './ui/CollectionLoading';
 import {CollectionSearch, CollectionToolbar} from './ui/CollectionToolbar';
@@ -36,8 +37,7 @@ import {policyLabel} from './ui/groupLabels';
 import {Pin, Refresh, Search} from './ui/icons';
 import {RowEntrance} from './ui/motion';
 import {nodeOrigin} from './ui/nodeOrigin';
-import {PAGE_SIZE} from './ui/usePaged';
-import {useProgressiveRows} from './ui/useProgressiveRows';
+import {PAGE_SIZE, usePaged} from './ui/usePaged';
 
 type Network = GroupSelectionRequest['network'];
 type Row = {id: string; name: string; nested: boolean; source: string; protocol: string; latency: number | null; state: string} & Record<string, unknown>;
@@ -142,7 +142,7 @@ const MemberRow = memo(
         label={
           <VStack gap={0}>
             {item.nested ? (
-              <Link label={t.labelValue.replace('{label}', t.openGroup).replace('{value}', item.name)} onClick={() => jump(item.id)}>
+              <Link label={noticeText(t.labelValue, {label: t.openGroup, value: item.name})} onClick={() => jump(item.id)}>
                 {item.name}
               </Link>
             ) : (
@@ -202,7 +202,8 @@ export function GroupInspector({
   probe,
   jump,
   edit,
-  sheet
+  sheet,
+  reveal
 }: {
   group: Group;
   nodes: Node[];
@@ -215,11 +216,12 @@ export function GroupInspector({
   jump: (id: string) => void;
   edit?: () => void;
   sheet: boolean;
+  reveal: {id: string} | null;
 }) {
   const t = useMessages();
   const deferredDisabled = useDeferredValue(disabled);
   const deferredPending = useDeferredValue(pending);
-  const pair = (label: string, value: string) => t.labelValue.replace('{label}', label).replace('{value}', value);
+  const pair = (label: string, value: string) => noticeText(t.labelValue, {label, value});
   const locale = useContext(LocaleContext);
   const [search, setSearch] = useState('');
   const [network, setNetwork] = useState<Network>('both');
@@ -272,16 +274,34 @@ export function GroupInspector({
   );
   const nested = rows.filter(row => row.nested);
   const leaves = rows.filter(row => !row.nested);
-  const pageRows = useProgressiveRows(leaves, 12, 8);
+  const {pageRows, pager, showIndex} = usePaged(leaves);
+  // Turn to the page of a row that is about to be focused: one picked here moves up once it is selected, or one sent from search.
+  const [picked, setPicked] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<{id: string} | null>(null);
+  const show = (id: string) => {
+    const index = leaves.findIndex(row => row.id === id);
+    if (index >= 0) showIndex(index);
+    return index >= 0;
+  };
+  if (picked !== null && picked === selectedId) {
+    setPicked(null);
+    show(picked);
+  }
+  if (reveal && reveal !== revealed && show(reveal.id)) setRevealed(reveal);
   const mark = (id: string) =>
     network === 'both' && split ? (selection.tcp?.member_id === id ? 'TCP' : selection.udp?.member_id === id ? 'UDP' : null) : null;
-  const scrollBeforeSelection = useRef<{element: HTMLElement; top: number} | null>(null);
+  // A pick on the first page keeps the scroll offset; one from a later page turns to the first, where its row is brought into view.
+  const scrollBeforeSelection = useRef<{element: HTMLElement; top: number; follow: string | null} | null>(null);
   useLayoutEffect(() => {
     const scroll = scrollBeforeSelection.current;
     if (!scroll) return;
-    scroll.element.scrollTop = scroll.top;
+    const settle = () => {
+      if (scroll.follow === null) scroll.element.scrollTop = scroll.top;
+      else scroll.element.querySelector(`[data-member-row="${CSS.escape(scroll.follow)}"]`)?.scrollIntoView({block: 'nearest'});
+    };
+    settle();
     const frame = requestAnimationFrame(() => {
-      scroll.element.scrollTop = scroll.top;
+      settle();
       scrollBeforeSelection.current = null;
     });
     return () => cancelAnimationFrame(frame);
@@ -290,7 +310,8 @@ export function GroupInspector({
     if (disabled || !canSelect || pending !== null || id === selectedId) return;
     let element = document.querySelector<HTMLElement>(`[data-group-inspector="${CSS.escape(group.name)}"]`);
     while (element && !/auto|scroll/.test(getComputedStyle(element).overflowY)) element = element.parentElement;
-    if (element) scrollBeforeSelection.current = {element, top: element.scrollTop};
+    if (element) scrollBeforeSelection.current = {element, top: element.scrollTop, follow: leaves.findIndex(row => row.id === id) < PAGE_SIZE ? null : id};
+    setPicked(id);
     select(id, network);
   };
   const handlers = useRef({choose, jump});
@@ -347,10 +368,9 @@ export function GroupInspector({
               status="info"
               collapsible={false}
               data-pinned-banner
-              title={(policyKey(group.policy.native || group.policy.kind) === 'policyUrlTest' ? t.pinnedBanner : t.pinnedBannerOther).replace(
-                '{name}',
-                split && network === 'both' ? current : pinnedName
-              )}
+              title={noticeText(policyKey(group.policy.native || group.policy.kind) === 'policyUrlTest' ? t.pinnedBanner : t.pinnedBannerOther, {
+                name: split && network === 'both' ? current : pinnedName
+              })}
               endContent={
                 group.capabilities.can_override ? (
                   <Button
@@ -390,7 +410,7 @@ export function GroupInspector({
           <CollectionToolbar>
             <StackItem xstyle={inspectorStyles.search}>
               <CollectionSearch
-                label={t.labelValue.replace('{label}', t.searchMembers).replace('{value}', group.name)}
+                label={noticeText(t.labelValue, {label: t.searchMembers, value: group.name})}
                 isLabelHidden
                 placeholder={t.searchMembers}
                 size="md"
@@ -516,6 +536,7 @@ export function GroupInspector({
                       >
                         {members(pageRows)}
                       </RadioList>
+                      {pager}
                     </VStack>
                   )}
                 </VStack>

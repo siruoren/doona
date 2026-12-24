@@ -35,11 +35,27 @@ export const storageKeys = {
   // Whether the node grids list only available nodes, for every group; see features/policies/aliveOnly.ts.
   aliveOnly: 'doona-alive-only',
   gettingStarted: 'doona-getting-started',
+  // The page notices the reader closed, per backend; see features/shared/useDismissed.ts.
+  dismissedNotices: 'doona-dismissed-notices',
   // The names the reader gave devices by MAC address; see store/deviceAliases.ts.
   deviceAliases: 'doona-device-aliases',
+  // Each backend's subscription warnings the reader has seen on the Nodes page; see shell/seenReasons.ts.
+  subscriptionSeen: 'doona-subscription-seen',
   // The password session; see api/session.ts.
   session: 'doona-session',
   // sessionStorage
   saved: 'doona-saved',
-  hubPages: 'doona-hub-pages'
+  hubPages: 'doona-hub-pages',
+  // When a stale chunk last reloaded the page; see ui/staleChunk.ts.
+  staleReload: 'doona-stale-reload'
 } as const;
+
+// A stored object by its keys; empty when storage is unavailable or holds anything else.
+export function readRecord<T>(key: string): Record<string, T> {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(key) ?? '{}');
+    return value && typeof value === 'object' && !Array.isArray(value) ? (value as Record<string, T>) : {};
+  } catch {
+    return {};
+  }
+}

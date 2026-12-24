@@ -3,7 +3,6 @@ import type {components, paths as StandardPaths} from './types';
 import type {ConfigPaths} from './engines/types';
 type paths = StandardPaths & ConfigPaths;
 import type {Api} from './api';
-import type {ExitIpResult} from './embedv2';
 import {
   operationDone,
   type ApiEvent,
@@ -87,8 +86,10 @@ const readOnlyPaths = ['/dns/query', '/config/validate', '/routing/trace'];
 // engine's import and revision activation, which `writesConfig` marks.
 const configurationWrites = new Set([
   'PUT /api/v1/config/sources/{source_id}',
+  'PUT /api/v1/x-honk/config/sources/{source_id}/sections/{section}',
   'POST /api/v1/config/sources',
   'PATCH /api/v1/groups/{group_id}/config',
+  'POST /api/v1/groups',
   'POST /api/v1/nodes',
   'DELETE /api/v1/nodes/{node_id}',
   'DELETE /api/v1/groups/{group_id}',
@@ -197,11 +198,13 @@ export function createApi(base: string, token?: string, clock: ServerClock = cre
     while (true) {
       await wait(delay, signal);
       let response: Response;
+      let operation!: OperationState;
       try {
         response = await send(url, {headers, cache: 'no-store', signal});
+        if (response.ok) operation = await response.json();
         dropped = 0;
       } catch (error) {
-        // A dropped connection says nothing about the accepted operation; ask again a few times before giving up.
+        // A dropped connection or body says nothing about the accepted operation; ask again a few times before giving up.
         if (signal?.aborted || ++dropped > 3) throw error;
         delay = Math.min(delay * 2, 30);
         continue;
@@ -213,7 +216,6 @@ export function createApi(base: string, token?: string, clock: ServerClock = cre
         delay = error.retryAfter!;
         continue;
       }
-      const operation: OperationState = await response.json();
       if (operationDone(operation.status)) return operation;
       delay = retryAfter(response);
     }
@@ -342,8 +344,11 @@ export function createApi(base: string, token?: string, clock: ServerClock = cre
     trafficHistory: async (query, signal) => read(await client.GET('/api/v1/runtime/traffic/history', {params: {query}, signal})),
     memoryHistory: async (query, signal) => read(await client.GET('/api/v1/runtime/memory/history', {params: {query}, signal})),
     usage: async (query, signal) => read(await client.GET('/api/v1/x-honk/runtime/usage', {params: {query}, signal})),
-    // The route is not in the generated paths until the embed-v2 contract lands.
-    exitIp: async (body, signal) => read(await client.POST('/api/v1/x-honk/exit-ip' as never, {body, signal} as never)) as ExitIpResult,
+    exitIp: async (body, signal) => read(await client.POST('/api/v1/x-honk/exit-ip', {body, signal})),
+    previewNodeLinks: async (text, signal) => read(await client.POST('/api/v1/x-honk/nodes/preview', {body: {text}, signal})),
+    nodeShareLink: async (id, signal) => read(await client.GET('/api/v1/x-honk/nodes/{node_id}/share-link', {params: {path: {node_id: id}}, signal})),
+    dnsStats: async signal => read(await client.GET('/api/v1/x-honk/dns/stats', {signal})),
+    dnsUpstreams: async signal => read(await client.GET('/api/v1/x-honk/dns/upstreams', {signal})),
     datapath: async (detail, signal) => read(await client.GET('/api/v1/datapath', {params: {query: {detail}}, signal})),
     runtimeMemory: async signal => read(await client.GET('/api/v1/runtime/memory', {signal})),
     nodes: async (query, signal) => read(await client.GET('/api/v1/nodes', {params: {query}, signal})),
@@ -394,6 +399,7 @@ export function createApi(base: string, token?: string, clock: ServerClock = cre
     // 输入框保持用户原链接；dae 的分享链接解析器不支持的参数在发送前移除。
     createNode: async (body, signal) => resultOrAccepted(await client.POST('/api/v1/nodes', {body: body.link ? {...body, link: sanitizeNodeLink(body.link)} : body, signal})),
     deleteNode: async (id, signal) => resultOrAccepted(await client.DELETE('/api/v1/nodes/{node_id}', {params: {path: {node_id: id}}, signal})),
+    createGroup: async (body, signal) => read(await client.POST('/api/v1/groups', {body, signal})),
     deleteGroup: async (id, signal) => resultOrAccepted(await client.DELETE('/api/v1/groups/{group_id}', {params: {path: {group_id: id}}, signal})),
     geodata: async signal => read(await client.GET('/api/v1/geodata', {signal})),
     rules: async signal => read(await client.GET('/api/v1/rules', {signal})),
@@ -412,14 +418,26 @@ export function createApi(base: string, token?: string, clock: ServerClock = cre
     configRevision: async (config, revision, signal) => read(await client.GET(config.paths.revision, {params: {path: {revision}}, signal})),
     renameConfigRevision: async (config, revision, name, signal) =>
       read(await client.PATCH(config.paths.revision, {params: {path: {revision}}, body: {name}, signal})),
-    activateConfigRevision: async (config, revision, signal) =>
-      accepted(await writesConfig(starts.POST(config.paths.activate, {signal, params: {path: {revision}}}))),
+    activateConfigRevision: async (config, revision, signal, head) =>
+      accepted(
+        await writesConfig(
+          starts.POST(config.paths.activate, {signal, params: {path: {revision}}, headers: head == null ? undefined : {'If-Match': `"${head}"`}})
+        )
+      ),
     config: async signal => read(await client.GET('/api/v1/config', {signal})),
     validateConfig: async (body, signal) => read(await client.POST('/api/v1/config/validate', {body, signal})),
     replaceConfigSource: async (source_id, content, ifMatch, signal) =>
       accepted(
         await starts.PUT('/api/v1/config/sources/{source_id}', {
           params: {path: {source_id}, header: {'If-Match': ifMatch}},
+          body: {content},
+          signal
+        })
+      ),
+    replaceConfigSection: async (source_id, section, content, ifMatch, signal) =>
+      accepted(
+        await starts.PUT('/api/v1/x-honk/config/sources/{source_id}/sections/{section}', {
+          params: {path: {source_id, section}, header: {'If-Match': ifMatch}},
           body: {content},
           signal
         })

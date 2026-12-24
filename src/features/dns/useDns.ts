@@ -1,21 +1,33 @@
 import {useCallback, useEffect, useEffectEvent, useMemo, useState} from 'react';
 import {getApi} from '../../api';
-import {queryTypes, useCapabilities, useConfig, useDnsCacheUsage, useDnsControl, useDnsLog} from '../../store';
-import {offered} from '../../api/capabilities';
+import {queryTypes, useCapabilities, useConfig, useDnsCacheUsage, useDnsControl, useDnsLog, useDnsStats, useDnsUpstreams} from '../../store';
+import {honkResources, offered} from '../../api/capabilities';
 import {useAction} from '../../store/action';
 import type {DnsQueryResponse} from '../../api/model';
 import {ipLiteral} from '../../api/selectors';
 import {useT, useLang, LOCALE} from '../../i18n';
 import {downloadFile, exportName, panelQuery, toast, toastErrorDetail, useDebounced, useLinked, useMediaQuery, useNearViewport, useTabShown} from '../../ui/ui';
 import type {PageProps} from '../../shell/routes';
-import {appendDnsLog, dnsCacheView, dnsLogDetail, dnsLogsExport, dnsLogView, dnsLogWindow, dnsQueryUpstreams, dnsQueryView} from './view';
+import {
+  appendDnsLog,
+  dnsCacheView,
+  dnsDefaultTab,
+  dnsEffectiveUpstreams,
+  dnsLogDetail,
+  dnsLogsExport,
+  dnsLogView,
+  dnsLogWindow,
+  dnsQueryUpstreams,
+  dnsQueryView
+} from './view';
+import {dnsCountersOffered, dnsTabs} from '../shared/dnsNav';
 import {href, pickTab, within, tabQuery} from '../../shell/route';
 import {ApiError, errorText, isSnapshotRefusal} from '../../api/error';
 import {wait} from '../../api/wait';
 import {cacheCard, cacheCardState} from './cache';
 import {dnsPattern, matchKinds, matchListMax, type MatchKind} from './match';
 import {useCacheMatches} from './useCacheMatches';
-import {sectionSourceHref} from '../shared/link';
+import {recordingSettingsQuery, sectionSourceHref} from '../shared/link';
 import {useQuickRule} from '../shared/useQuickRule';
 import type {QuickRuleSeed} from '../shared/rule';
 
@@ -39,20 +51,27 @@ export function useDns({go, query}: PageProps) {
   const {busy, error, run} = useAction<'query'>({rethrow: true});
   const resources = capabilities.data?.resources;
   const view = useMemo(() => dnsQueryView(result, resources, type, domain, !!busy, t), [result, resources, type, domain, busy, t]);
-  // The statistics open the page, but a link that filters the log by domain or device opens the log. Without a log the
-  // query opens it: the cache is a listing to browse, not a starting point.
-  const ids = view.tabs.map(item => item.id);
+  const tabs = dnsTabs(capabilities.data).map(item => ({id: item.id, label: t(item.titleKey)}));
+  const ids: string[] = tabs.map(item => item.id);
   const linked = params.has('domain') || params.has('device');
-  const fallback = ids.includes('log') ? (linked ? 'log' : 'stats') : ids.includes('query') ? 'query' : (ids[0] ?? 'query');
+  const fallback = dnsDefaultTab(ids, offered(resources, 'dns_log', {whileLoading: true}), params);
   const tab = pickTab(query, ids, fallback);
-  // The upstreams a query can be sent to are the ones the configuration defines, read once the query tab opens.
+  // The upstreams a query can be sent to are the ones honk reports in effect, where it offers them, else the ones the
+  // configuration defines; either is read once the query tab opens, and the configuration also when honk's read fails.
   const configReadable = offered(resources, 'config', {whileLoading: false});
-  const config = useConfig(tab === 'query' && configReadable && offered(resources, 'dns_query', {whileLoading: false}));
-  const upstreams = useMemo(() => (configReadable ? dnsQueryUpstreams(config.data?.sources, t) : []), [configReadable, config.data, t]);
+  const queryOffered = offered(resources, 'dns_query', {whileLoading: false});
+  const effectiveOffered = honkResources(capabilities.data)?.dns_upstreams?.available === true;
+  const effective = useDnsUpstreams(tab === 'query' && queryOffered && effectiveOffered);
+  const fromBackend = effectiveOffered && !effective.error;
+  const config = useConfig(tab === 'query' && configReadable && queryOffered && !fromBackend);
+  const upstreams = useMemo(
+    () => (fromBackend ? dnsEffectiveUpstreams(effective.data, t) : configReadable ? dnsQueryUpstreams(config.data?.sources, t) : []),
+    [fromBackend, effective.data, configReadable, config.data, t]
+  );
   const [picked, setUpstream] = useState('');
   // Automatic when the picked name is no longer defined.
   const upstream = upstreams.some(item => item.id === picked) ? picked : '';
-  if (config.data && picked && !upstream) setUpstream('');
+  if ((fromBackend ? effective.data : config.data) && picked && !upstream) setUpstream('');
   const submit = async (asked = {domain, type}) => {
     try {
       await run('query', async signal => {
@@ -86,6 +105,8 @@ export function useDns({go, query}: PageProps) {
   });
   // The query a link asks to run, once, dropping `run` from the address so a reload or Back does not repeat it.
   const runLinked = params.has('run') && resources ? query : null;
+  // It goes out with Automatic, since a picked upstream would skip the DNS rules and so the one just added.
+  if (runLinked !== null && picked) setUpstream('');
   const runLink = useEffectEvent((linked: string) => {
     const asked = new URLSearchParams(linked);
     go('dns', within(linked, {run: null}), {replace: true});
@@ -96,6 +117,7 @@ export function useDns({go, query}: PageProps) {
   }, [runLinked]);
   return {
     ...view,
+    tabs,
     rule: {
       ...rule,
       label: (domain: string) => t(offered(resources, 'dns_rules', {whileLoading: false}) ? 'dns.addRequestRuleFor' : 'dns.addRoutingRuleFor', {domain})
@@ -119,11 +141,12 @@ export function useDns({go, query}: PageProps) {
     cacheHref: ids.includes('cache') ? href('dns', {tab: 'cache'}) : null,
     // A statistics ranking row opens the log filtered to that domain or device.
     logHref: (by: 'domain' | 'device', value: string) => href('dns', {tab: 'log', [by]: value}),
-    // The log's toolbar leads to the lists that decide its answers and to the settings that record it.
-    logLinks: [
-      ...(offered(resources, 'dns_rules', {whileLoading: false}) ? [{id: 'rules', label: t('rule.dnsTitle'), onAction: () => go('rules', 'tab=dns')}] : []),
-      ...(resources?.runtime_settings.available ? [{id: 'recording', label: t('ui.recordingSettings'), onAction: () => go('settings', 'card=runtime')}] : [])
-    ],
+    // The lists that decide how these queries are answered are a tab of the rules page.
+    rulesHref: offered(resources, 'dns_rules', {whileLoading: false}) ? href('rules', {tab: 'dns'}) : null,
+    // The log's toolbar leads to the settings that record it.
+    logLinks: resources?.runtime_settings.available
+      ? [{id: 'recording', label: t('ui.recordingSettings'), onAction: () => go('settings', recordingSettingsQuery)}]
+      : [],
     // undefined while capabilities are still loading: the tab must not claim the backend lacks a log yet.
     logEnabled: resources?.dns_log.available,
     viewCache: () => go('dns', within(query, {tab: 'cache', domain: result?.domain ?? ''})),
@@ -152,12 +175,13 @@ export function useDnsCacheTab(domain: string) {
   const settled = useDebounced(pattern, 250);
   const settling = settled !== pattern;
   const entries = dns.cache.data?.entries;
-  const {matches: matched, error: matchError, pending: matching} = useCacheMatches(entries, settled, matchType);
-  // The table and per-entry deletion share one result, including bounded regex matching.
+  const {matches: matched, shown, error: matchError, pending: matching} = useCacheMatches(entries, settled, matchType);
+  // While the pattern settles or is matched again the table keeps its rows, which cannot be acted on until then.
+  const stale = settling || matching;
   const filtered = !!matchText.trim() || matchType !== 'all' || !!domain;
   const view = useMemo(
-    () => dnsCacheView(dns.cache.data, dns.capabilities.data?.resources, dns.busy, locale, t, settling ? [] : matched, filtered),
-    [dns.cache.data, dns.capabilities.data, dns.busy, locale, t, settling, matched, filtered]
+    () => dnsCacheView(dns.cache.data, dns.capabilities.data?.resources, dns.busy, locale, t, shown ?? [], filtered, stale),
+    [dns.cache.data, dns.capabilities.data, dns.busy, locale, t, shown, filtered, stale]
   );
   // An exact name still works when the backend cannot list its cache.
   const byName = matchKind === 'full' && !!matchText.trim() && view.deleteBy.name;
@@ -209,13 +233,7 @@ export function useDnsCacheTab(domain: string) {
     matchPending: dns.busy === 'delete-match',
     // An empty pattern deletes a whole record type, so it needs one.
     matchDisabled:
-      !!dns.busy ||
-      settling ||
-      matching ||
-      !!matchError ||
-      (!byName && !matched.length) ||
-      (!matchText.trim() && matchType === 'all') ||
-      !(view.deleteBy.entry || byName),
+      !!dns.busy || stale || !!matchError || (!byName && !matched.length) || (!matchText.trim() && matchType === 'all') || !(view.deleteBy.entry || byName),
     matchConfirmation: byName
       ? t('dns.deleteNameConfirm', {name: matchText.trim(), type: matchType === 'all' ? t('dns.allTypes') : matchType})
       : t('dns.deleteMatchingConfirm', {n: matched.length}),
@@ -241,7 +259,7 @@ export function useDnsCacheTab(domain: string) {
     // Delete failures arrive as toasts, flush failures in its dialog, and the shell reports the capabilities.
     error: dns.cache.error,
     retry: dns.cache.refetch,
-    loading: ((dns.cache.loading || dns.capabilities.loading) && !dns.cache.data) || settling || matching,
+    loading: ((dns.cache.loading || dns.capabilities.loading) && !dns.cache.data) || (matching && !shown),
     flushPending: dns.busy === 'flush',
     remove,
     flush,
@@ -256,16 +274,22 @@ export function useDnsCacheTab(domain: string) {
 // The statistics tab: the latest page of the log, unfiltered, the same records the log tab opens with, and the cache.
 export function useDnsStatsTab(enabled: boolean | undefined) {
   // A kept tab stays mounted while hidden; its log is read only while the tab is on screen.
-  const log = useDnsLog({}, enabled === true, !useTabShown());
-  const resources = useCapabilities().data?.resources;
+  const hidden = !useTabShown();
+  const log = useDnsLog({}, enabled === true, hidden);
+  const capabilities = useCapabilities().data;
+  const resources = capabilities?.resources;
+  // honk's counters, where it offers them; a backend without them adds nothing to the tab.
+  const countersOffered = dnsCountersOffered(capabilities);
+  const counters = useDnsStats(enabled !== undefined && countersOffered, hidden);
   // The upstreams the statistics chart, and the rules that pick them, are written in the configuration's `dns` section.
   const configReadable = offered(resources, 'config', {whileLoading: false});
-  const config = useConfig(enabled === true && configReadable);
+  const config = useConfig(enabled !== undefined && configReadable);
   // Shown once the sources are read, so the link never opens the file before the section's line is known.
   const sources = config.data?.sources;
   const configHref = useMemo(() => (configReadable && sources ? sectionSourceHref(sources, 'dns') : null), [configReadable, sources]);
   return {
     log,
+    counters: countersOffered ? counters : null,
     cacheListed: offered(resources, 'dns_cache', {whileLoading: false}) && resources?.dns_cache.read === true,
     configHref
   };

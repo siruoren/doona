@@ -87,7 +87,7 @@
    Percentages here are of the viewport, which the layer covers. */
 @media (min-width: 1024px) {
   :root[data-family='glass']:not([data-flavour='glass'], [data-flavour='clear']) .rp-shell::after {
-    --rp-shell-inset: max(0px, (100% - 1600px) / 2);
+    --rp-shell-inset: max(0px, (100% - var(--rp-shell-max)) / 2);
     --rp-sheet-left: calc(var(--rp-shell-inset) + var(--rp-sidebar-width));
     --rp-sheet-right: calc(var(--rp-shell-inset) + var(--rp-space-4));
   }
@@ -176,7 +176,7 @@
     );
     top: calc(var(--rp-topbar) + var(--rp-space-3));
     bottom: var(--rp-space-3);
-    inset-inline-start: calc(max(0px, (100% - 1600px) / 2) + var(--rp-space-3));
+    inset-inline-start: calc(max(0px, (100% - var(--rp-shell-max)) / 2) + var(--rp-space-3));
     width: calc(var(--rp-sidebar-width) - 2 * var(--rp-space-3));
     border-radius: var(--rp-r-2xl);
     box-shadow: var(--rp-shadow);
@@ -194,7 +194,6 @@
 }
 :root[data-family='glass'] .rp-main {
   background: var(--rp-column);
-  border-color: transparent;
 }
 :root[data-family='glass'] :is(.rp-vrule, .rp-hrule) {
   background: var(--rp-line);
@@ -236,6 +235,13 @@
   backdrop-filter: var(--rp-card-filter);
   pointer-events: none;
 }
+/* The material hides the edge and the fill a linked tile shows under a pointer, so its states tint the material. */
+:root[data-family='glass'] .rp-card:has(.rp-tile-val > .rp-link[data-hovered]):not(:is(.rp-card, .rp-popover, .rp-modal, .rp-floating-panel) .rp-card)::before {
+  background: linear-gradient(var(--rp-ctl-hover) 0 0), var(--rp-card-fill);
+}
+:root[data-family='glass'] .rp-card:has(.rp-tile-val > .rp-link[data-pressed]):not(:is(.rp-card, .rp-popover, .rp-modal, .rp-floating-panel) .rp-card)::before {
+  background: linear-gradient(var(--rp-ctl-pressed) 0 0), var(--rp-card-fill);
+}
 :root[data-family='glass'] .rp-table {
   border-color: transparent;
   background: var(--rp-card-fill);
@@ -273,9 +279,6 @@
 :root[data-family='glass'] .rp-heatmap .cell.t0 {
   background: var(--rp-ctl);
 }
-:root[data-family='glass'] .rp-table [role='row'][data-hovered]:not([data-selected], [data-open]) {
-  background: var(--rp-fill);
-}
 
 /* Floating layers. The floating panel and dialogs have 20px corners, the lens's larger class; menus, popovers and
    toasts keep 10px, its smaller one. */
@@ -312,11 +315,6 @@
   background: linear-gradient(transparent 35%, color-mix(in srgb, var(--rp-solid-chrome) 88%, transparent) 60%), var(--rp-chrome);
   backdrop-filter: var(--rp-hubbar-filter, var(--rp-chrome-filter));
 }
-/* The dialog's underlay dims without a blur of its own, which would hide the page from the dialog's glass. */
-:root[data-family='glass'] .rp-underlay {
-  backdrop-filter: none;
-}
-
 /* Toasts float like menus, tinted by their tone over the floating fill. */
 :root[data-family='glass'] .rp-toast {
   background: color-mix(in srgb, var(--rp-text) 86%, var(--rp-float-fill));
@@ -356,8 +354,9 @@
   opacity: 1;
 }
 
-/* Controls are fills from the same ladder, with nothing drawn around them. */
-:root[data-family='glass'] :is(.rp-btn, .rp-input, .rp-selectbtn, .rp-search, .rp-node) {
+/* Controls are fills from the same ladder, with nothing drawn around them. A toast's buttons keep the outline and the
+   fills they take from the toast's own text colour (toasts.css). */
+:root[data-family='glass'] :is(.rp-btn, .rp-input, .rp-selectbtn, .rp-search, .rp-node):not(:where(.rp-toast *)) {
   background: var(--rp-ctl);
   border-color: transparent;
   box-shadow: none;
@@ -365,19 +364,19 @@
 :root[data-family='glass'] :is(.rp-field, .rp-cluster, .rp-search-field)[data-invalid] .rp-input {
   border-color: var(--rp-negative);
 }
-:root[data-family='glass'] :is(.rp-btn, .rp-selectbtn, .rp-search, .rp-node)[data-hovered] {
+:root[data-family='glass'] :is(.rp-btn, .rp-selectbtn, .rp-search, .rp-node)[data-hovered]:not(:where(.rp-toast *)) {
   background: var(--rp-ctl-hover);
 }
-:root[data-family='glass'] :is(.rp-btn, .rp-selectbtn, .rp-node)[data-pressed] {
+:root[data-family='glass'] :is(.rp-btn, .rp-selectbtn, .rp-node)[data-pressed]:not(:where(.rp-toast *)) {
   background: var(--rp-ctl-pressed);
 }
 :root[data-family='glass'] .rp-btn.quiet {
   background: transparent;
 }
-:root[data-family='glass'] .rp-btn.quiet[data-hovered] {
+:root[data-family='glass'] .rp-btn.quiet[data-hovered]:not(:where(.rp-toast *)) {
   background: var(--rp-ctl-hover);
 }
-:root[data-family='glass'] .rp-btn.quiet[data-pressed] {
+:root[data-family='glass'] .rp-btn.quiet[data-pressed]:not(:where(.rp-toast *)) {
   background: var(--rp-ctl-pressed);
 }
 :root[data-family='glass'] .rp-btn.quiet[data-toggle-selected] {
@@ -425,6 +424,12 @@
 :root[data-family='glass'] .rp-tag {
   background: var(--rp-ctl);
 }
+:root[data-family='glass'] :is(.rp-tag-link, .rp-tag-more):is([data-hovered], [data-focus-visible]) {
+  background: var(--rp-ctl-hover);
+}
+:root[data-family='glass'] :is(.rp-tag-link, .rp-tag-more)[data-pressed] {
+  background: var(--rp-ctl-pressed);
+}
 :root[data-family='glass'] .rp-tag.new {
   border-color: var(--rp-accent);
 }
@@ -440,6 +445,9 @@
 :root[data-family='glass'] .rp-seg .rp-btn[data-hovered] {
   background: transparent;
 }
+:root[data-family='glass'] .rp-seg .rp-btn[data-pressed]:not([data-selected]) {
+  background: var(--rp-ctl-pressed);
+}
 /* A control on the wallpaper, outside any card, such as a page's header actions or its tabs, is a small piece of the
    cards' glass: their fill and plain blur. The lens would show on a control this small only as a bright rim, so it keeps
    none. Its states tint that glass. */
@@ -453,12 +461,16 @@
 }
 :root[data-family='glass']
   .rp-main
-  :is(.rp-btn:not(.quiet, .accent, .negative), .rp-selectbtn)[data-hovered]:not(:is(.rp-card, .rp-table, .rp-popover, .rp-modal, .rp-floating-panel) *) {
+  :is(.rp-btn:not(.quiet, .accent, .negative), .rp-selectbtn)[data-hovered]:not(
+    :is(.rp-card, .rp-table, .rp-popover, .rp-modal, .rp-floating-panel, .rp-seg, .rp-tabbar) *
+  ) {
   background: linear-gradient(var(--rp-ctl-hover) 0 0), var(--rp-card-fill);
 }
 :root[data-family='glass']
   .rp-main
-  :is(.rp-btn:not(.quiet, .accent, .negative), .rp-selectbtn)[data-pressed]:not(:is(.rp-card, .rp-table, .rp-popover, .rp-modal, .rp-floating-panel) *) {
+  :is(.rp-btn:not(.quiet, .accent, .negative), .rp-selectbtn)[data-pressed]:not(
+    :is(.rp-card, .rp-table, .rp-popover, .rp-modal, .rp-floating-panel, .rp-seg, .rp-tabbar) *
+  ) {
   background: linear-gradient(var(--rp-ctl-pressed) 0 0), var(--rp-card-fill);
 }
 :root[data-family='glass'] .rp-slider {

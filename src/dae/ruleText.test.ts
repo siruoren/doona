@@ -1,6 +1,27 @@
 import {expect, it} from 'vitest';
 import type {ConfigSource, DnsRoutingRule, RoutingRule} from '../api/model';
-import {addRule, dnsListEnd, dnsRuleAnchor, dnsUpstreamNames, removeRule, replaceRule, addFallback, replaceRuleTarget, ruleAnchor, sourceFor} from './ruleText';
+import {
+  addRule,
+  dnsListEnd,
+  dnsPipelineAnchor,
+  dnsPipelineEnd,
+  dnsPipelineNames,
+  dnsRuleAnchor,
+  dnsUpstreamNames,
+  removeRule,
+  replaceRule,
+  addFallback,
+  pausable,
+  pausedRules,
+  pauseRule,
+  replaceRuleTarget,
+  resumeRule,
+  ruleAnchor,
+  sourceFor,
+  withPaused,
+  type DnsPipelineRule
+} from './ruleText';
+import {scanConfig} from './text';
 
 const rule: RoutingRule = {
   rule_id: 'r1',
@@ -275,4 +296,211 @@ it('keeps a DNS upstream spelling when the selected target is unchanged', () => 
   const source = {...dnsSource, content};
   const anchor = dnsRuleAnchor(source, dnsRule(8, 'qname(geosite: cn)', 'upstream', 'alidns'), 'request')!;
   expect(replaceRule(content, anchor, 'qtype(AAAA)', 'alidns', false)).toBe(content.replace('qname(geosite: cn) -> AliDNS', 'qtype(AAAA) -> AliDNS'));
+});
+
+const flatText = `dns {
+  upstream {
+    AliDNS: 'udp://223.5.5.5:53'
+    'my dns': 'udp://1.1.1.1:53'
+  }
+  resolver {
+    local {
+      upstream: alidns
+      response { rcode(3) -> reject }
+    }
+    smart: fallback(alidns, local, accept: resp_ip(geoip: cn))
+      -> forward(local, timeout: 2s)
+      -> response { fallback: accept }
+    last: local
+  }
+  routing {
+    qname(geosite: cn) -> Smart -> ttl(60..300) |> prefer(ipv4) # keep
+    qtype(HTTPS) -> forward(local, timeout: 2s)
+    qtype(A) -> local
+      # note
+      |> ttl(90)
+    qtype(TXT) -> local -> response {
+      rcode(3) -> reject
+    }
+    fallback: smart
+  }
+}
+`;
+const flatSource = {id: 'dns', content: flatText, writable: true} as ConfigSource;
+const flatRule = (line: number, expression: string, kind: 'rule' | 'fallback' = 'rule'): DnsPipelineRule => ({
+  rule_id: `routing:${line}`,
+  index: 0,
+  kind,
+  expression,
+  target: '[]',
+  source: {file: 'config.dae', source_id: 'dns', line, column: 5}
+});
+
+it('edits only the condition of a flat DNS rule and keeps its chain as written', () => {
+  const chain = 'Smart -> ttl(60..300) |> prefer(ipv4)';
+  const anchor = dnsPipelineAnchor(flatSource, flatRule(17, `qname(geosite: cn) -> ${chain}`))!;
+  expect(replaceRule(flatText, anchor, 'qtype(AAAA)', chain, false)).toBe(flatText.replace('qname(geosite: cn) -> Smart', 'qtype(AAAA) -> Smart'));
+  expect(replaceRule(flatText, anchor, 'qname(geosite: cn)', 'reject(nxdomain)', false)).toBe(flatText.replace(chain, 'reject(nxdomain)'));
+  // Names differ by case only: the choice is written as it was made.
+  const forward = dnsPipelineAnchor(flatSource, flatRule(18, 'qtype(HTTPS) -> forward(local, timeout: 2s)'))!;
+  expect(replaceRule(flatText, forward, 'qtype(HTTPS)', 'forward(Local, timeout: 2s)', false)).toBe(
+    flatText.replace('forward(local, timeout: 2s)\n    q', 'forward(Local, timeout: 2s)\n    q')
+  );
+  expect(removeRule(flatText, forward)).toBe(flatText.replace('    qtype(HTTPS) -> forward(local, timeout: 2s)\n', ''));
+});
+
+it('adds a flat DNS rule before a rule or the fallback, at the indent of the block', () => {
+  const first = dnsPipelineAnchor(flatSource, flatRule(17, 'qname(geosite: cn) -> Smart -> ttl(60..300) |> prefer(ipv4)'))!;
+  expect(addRule(flatText, first, 'qtype(MX)', 'reject', false)).toBe(flatText.replace('  routing {\n', '  routing {\n    qtype(MX) -> reject\n'));
+  const fallback = dnsPipelineAnchor(flatSource, flatRule(25, 'fallback: smart', 'fallback'))!;
+  expect(addRule(flatText, fallback, 'qtype(MX)', 'reject', false)).toBe(
+    flatText.replace('    fallback: smart', '    qtype(MX) -> reject\n    fallback: smart')
+  );
+  expect(replaceRule(flatText, fallback, '', 'local', false)).toBe(flatText.replace('fallback: smart', 'fallback: local'));
+});
+
+it('refuses flat DNS rules that span lines, moved, or sit in another block', () => {
+  // honk joins the lines of a chain with spaces and lists a response stage without its block.
+  expect(dnsPipelineAnchor(flatSource, flatRule(19, 'qtype(A) -> local |> ttl(90)'))).toBeNull();
+  expect(dnsPipelineAnchor(flatSource, flatRule(19, 'qtype(A) -> local'))).toBeNull();
+  expect(dnsPipelineAnchor(flatSource, flatRule(22, 'qtype(TXT) -> local -> response'))).toBeNull();
+  const opened = {...flatSource, content: flatText.replace('-> response {\n      rcode', '-> response\n    {\n      rcode')};
+  expect(dnsPipelineAnchor(opened, flatRule(22, 'qtype(TXT) -> local -> response'))).toBeNull();
+  expect(dnsPipelineAnchor(flatSource, flatRule(18, 'qtype(HTTPS) -> local'))).toBeNull();
+  expect(dnsPipelineAnchor(flatSource, flatRule(18, 'qtype(AAAA) -> forward(local, timeout: 2s)'))).toBeNull();
+  expect(dnsPipelineAnchor(flatSource, flatRule(23, 'rcode(3) -> reject'))).toBeNull();
+  // Flat routing reads no `default:`, and a rule in a request block belongs to that list.
+  expect(
+    dnsPipelineAnchor({...flatSource, content: flatText.replace('fallback: smart', 'default: smart')}, flatRule(25, 'default: smart', 'fallback'))
+  ).toBeNull();
+  expect(dnsPipelineAnchor(dnsSource, flatRule(8, 'qname(geosite: cn) -> alidns'))).toBeNull();
+});
+
+it('appends to a flat DNS list after its last rule', () => {
+  const list = (body: string) => `dns {\n  routing {\n${body}  }\n}\n`;
+  const end = (body: string, line: number, expression: string, writable = true) => {
+    const source = {...flatSource, content: list(body), writable};
+    const found = dnsPipelineEnd([source], [flatRule(line, expression)]);
+    return found && addRule(source.content, found.anchor, 'qtype(MX)', 'reject', false);
+  };
+  const body = '    qtype(A) -> local\n\n    # note\n';
+  expect(end(body, 3, 'qtype(A) -> local')).toBe(list(body + '    qtype(MX) -> reject\n'));
+  expect(end(body, 3, 'qtype(A) -> local', false)).toBeNull();
+  expect(dnsPipelineEnd([flatSource], [])).toBeNull();
+  // A rule honk did not list as the last one follows.
+  expect(end(body + '    qtype(AAAA) -> local\n', 3, 'qtype(A) -> local')).toBeNull();
+  // honk reads these unquoted braces and quotes as text, the scan does not.
+  const nested = (regex: string) => `    qtype(A) -> local -> response {\n      cname(regex: ${regex}) -> reject\n    }\n`;
+  expect(end(nested(String.raw`^a\}$`), 3, 'qtype(A) -> local -> response')).toBeNull();
+  expect(end(`    qname(regex: ^a'b$) -> reject\n${nested("^c'd$")}`, 4, 'qtype(A) -> local -> response')).toBeNull();
+  const open = String.raw`    qname(regex: ^a\{$) -> reject` + '\n';
+  expect(end(open, 3, String.raw`qname(regex: ^a\{$) -> reject`)).toBe(list(open + '    qtype(MX) -> reject\n'));
+});
+
+it('names the upstreams and resolvers a flat DNS rule can target', () => {
+  expect(dnsPipelineNames(flatText)).toEqual(['AliDNS', 'local', 'smart', 'last']);
+});
+
+it('opens no request or response block in a flat DNS routing block', () => {
+  for (const body of [
+    '    # note\n    qtype(A) -> local\n',
+    '    fallback: local\n',
+    '    qtype(A) -> local -> response {\n      rcode(3) -> reject\n    }\n'
+  ]) {
+    const source = {...flatSource, content: `dns {\n  routing {\n${body}  }\n}\n`};
+    expect([dnsListEnd([source], 'request'), dnsListEnd([source], 'response')]).toEqual([null, null]);
+  }
+});
+
+it('finds paused rules only by their marker, directly inside a top-level routing block', () => {
+  const content = [
+    '# doona:paused dip(a) -> direct',
+    'routing {',
+    '  # pname(plain) -> direct',
+    '  # doona:paused fallback: block',
+    '  # doona:paused # reminder',
+    '  # doona:paused pname(x)',
+    '  # doona:paused -> direct',
+    '  # doona:paused pname(curl) -> direct } routing { fallback: block',
+    '  # doona:paused pname(curl) && dport(443) -> mix(must) # keep',
+    '  pname(wget) -> direct # doona:paused pname(x) -> direct',
+    '  fallback: direct',
+    '}',
+    'dns { routing {',
+    '  # doona:paused qname(a) -> direct',
+    '} }'
+  ].join('\n');
+  expect(pausedRules([{...source, path: 'config.dae', content}])).toEqual([
+    {
+      rule_id: 'paused:source:9:pname(curl) && dport(443) -> mix(must) # keep',
+      kind: 'rule',
+      expression: 'pname(curl) && dport(443)',
+      outbound: 'mix',
+      must: true,
+      source: {file: 'config.dae', source_id: 'source', line: 9, column: null},
+      anchor: expect.objectContaining({indent: '  '})
+    }
+  ]);
+});
+
+it.each(['\n', '\r\n'])('pauses a rule in the form the Android app writes and resumes it to the original text (%j)', newline => {
+  const original = ['routing {', "\tl4proto(tcp, udp)  ->  mix # keep '#' ", '\tfallback: direct', '}', ''].join(newline);
+  const at = {...source, content: original};
+  const anchor = ruleAnchor(at, rule)!;
+  expect(pausable(anchor, scanConfig(original))).toBe(true);
+  const paused = pauseRule(original, anchor)!;
+  expect(paused.split(newline)[1]).toBe("\t# doona:paused l4proto(tcp, udp)  ->  mix # keep '#' ");
+  expect(pauseRule(paused, anchor)).toBeNull();
+  const [held] = pausedRules([{...at, content: paused}]);
+  expect(resumeRule(paused, held.anchor)).toBe(original);
+  expect(resumeRule(original, held.anchor)).toBeNull();
+  expect(removeRule(paused, held.anchor)).toBe(removeRule(original, anchor));
+});
+
+it.each([
+  ['direct(mark: 0x100)', false],
+  ['direct(mark: 0x100, must)', true]
+])('locates a rule to %s by its outbound only for pausing', (target, must) => {
+  const content = `routing {\n  pname(curl) -> ${target} # keep\n}\n`;
+  const listed = {...rule, expression: `pname(curl) -> ${target}`, outbound: 'direct', must};
+  expect([ruleAnchor({...source, content}, listed), ruleAnchor({...source, content}, listed, undefined, true)?.from]).toEqual([null, 10]);
+});
+
+it('gives a paused rule that moves up a line another id than the one removed above it', () => {
+  const ids = (...lines: string[]) => pausedRules([{...source, content: ['routing {', ...lines, '}'].join('\n')}]).map(held => held.rule_id);
+  const [first, second] = ['# doona:paused dip(a) -> direct', '# doona:paused dip(b) -> direct'];
+  expect(ids(second)[0]).not.toBe(ids(first, second)[0]);
+});
+
+it('does not pause a rule over several lines or in a bare include', () => {
+  const fits = (content: string, line: number, kind: ConfigSource['kind'] = 'main') => {
+    const anchor = ruleAnchor({...source, kind, content}, {...rule, source: {...rule.source!, line}})!;
+    return pausable(anchor, scanConfig(content));
+  };
+  expect(fits('routing {\n  l4proto(tcp,\n    udp) -> mix\n}\n', 2)).toBe(false);
+  expect(fits('l4proto(tcp) -> mix\n', 1, 'include')).toBe(false);
+});
+
+it('places paused rules before the next rule of their file, else after the last one, else before the fallback', () => {
+  const loaded = (id: string, source_id: string, line: number, kind: 'rule' | 'fallback' = 'rule') => ({
+    ...rule,
+    rule_id: id,
+    kind,
+    source: {...rule.source!, source_id, line}
+  });
+  const held = (id: string, ...lines: number[]) =>
+    pausedRules([
+      {
+        ...source,
+        id,
+        content: ['routing {', ...Array.from({length: 9}, (_, i) => (lines.includes(i + 2) ? '# doona:paused dip(a) -> direct' : '')), '}'].join('\n')
+      }
+    ]);
+  const rules = [loaded('a4', 'a', 4), loaded('b3', 'b', 3), loaded('a7', 'a', 7), loaded('end', 'a', 9, 'fallback')];
+  const paused = [...held('a', 2, 5, 6, 8), ...held('b', 5), ...held('c', 2)];
+  const ids = (entries: ReturnType<typeof withPaused>) => entries.map(entry => entry.rule_id.split(':', 3).join(':'));
+  expect(ids(withPaused(rules, paused))).toEqual(['paused:a:2', 'a4', 'b3', 'paused:b:5', 'paused:a:5', 'paused:a:6', 'a7', 'paused:a:8', 'paused:c:2', 'end']);
+  // A file with no running rule keeps its paused one before the later files' rules.
+  const files = ['a', 'b'].map(id => ({...source, id}));
+  expect(ids(withPaused([loaded('b3', 'b', 3), rules.at(-1)!], held('a', 2), files))).toEqual(['paused:a:2', 'b3', 'end']);
 });

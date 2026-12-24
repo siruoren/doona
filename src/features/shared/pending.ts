@@ -7,15 +7,17 @@ import type {PendingFailure, PendingRule} from '../../store';
 import type {EditResult} from '../../store/mainSource';
 import {scanConfig} from '../../dae/text';
 import {fileName, restartSettings, unwrittenRestartSettings} from '../../dae/sources';
-import {dnsListEnd, dnsRuleAnchor, ruleAnchor, ruleLine, type RuleAnchor} from '../../dae/ruleText';
+import {dnsListEnd, dnsPipelineAnchor, dnsPipelineEnd, dnsRuleAnchor, ruleAnchor, ruleLine, type RuleAnchor} from '../../dae/ruleText';
 import {dnsEndPosition} from './ruleNotice';
 
 // Where a held rule goes in the text as it is now, or null when the rule it names is no longer where the list said. A
-// rule for the end of a DNS list goes where that list ends now, and only while that is in the file it was held for.
+// rule for the end of a DNS list goes where that list ends now, and only while that is in the file it was held for; for
+// the flat list, only while the rule that was last still is.
 function placeOf(sources: ConfigSource[], source: ConfigSource, rule: PendingRule, scan: ReturnType<typeof scanConfig>): RuleAnchor | null {
   if (rule.list === 'routing') return ruleAnchor(source, rule.before, scan);
-  if (rule.before) return dnsRuleAnchor(source, rule.before, rule.list, scan);
-  const end = dnsListEnd(sources, rule.list);
+  if (rule.list === 'dnsRouting' && rule.before) return dnsPipelineAnchor(source, rule.before, scan);
+  if (rule.list !== 'dnsRouting' && rule.before) return dnsRuleAnchor(source, rule.before, rule.list, scan);
+  const end = rule.list === 'dnsRouting' ? dnsPipelineEnd(sources, [rule.last]) : dnsListEnd(sources, rule.list);
   return end?.source.id === source.id ? end.anchor : null;
 }
 
@@ -61,6 +63,17 @@ export function byFile(rules: PendingRule[]): PendingRule[][] {
     else files.set(rule.sourceId, [rule]);
   }
   return [...files.values()];
+}
+
+// The rules to write next into a file that takes one section at a time: those of the section lower in the file, since a
+// write moves the lines below it and a rule is placed by the line read when it was held. A section whose rules name no
+// line goes last: its place is found in the text as it is then.
+export function nextSection(rules: PendingRule[]): PendingRule[] {
+  const line = (rule: PendingRule) => (rule.list === 'dnsRouting' && !rule.before ? rule.last : rule.before)?.source?.line ?? 0;
+  const lowest = (group: PendingRule[]) => Math.max(0, ...group.map(line));
+  const routing = rules.filter(rule => rule.list === 'routing');
+  const dns = rules.filter(rule => rule.list !== 'routing');
+  return !routing.length || lowest(dns) > lowest(routing) ? dns : routing;
 }
 
 export const refusalDetails = (error: unknown): {diagnostics?: ConfigDiagnostic[]} | null =>
@@ -139,7 +152,8 @@ export function pendingView(rules: PendingRule[], list: PendingRule['list'], fai
 // Where a held rule goes: before the rule it names, last before the fallback, or at the end of a DNS list that writes
 // none, where that list ends now, as an apply writes it.
 function heldPlace(rule: PendingRule, sources: ConfigSource[], t: Translator): string {
-  if (rule.list !== 'routing' && !rule.before) return dnsEndPosition(dnsListEnd(sources, rule.list)?.anchor, rule.list, t).label;
+  if (rule.list === 'dnsRouting' && !rule.before) return t('rule.positionLast');
+  if (rule.list !== 'routing' && rule.list !== 'dnsRouting' && !rule.before) return dnsEndPosition(dnsListEnd(sources, rule.list)?.anchor, rule.list, t).label;
   return rule.before && rule.before.kind !== 'fallback' ? t('rule.positionBefore', {n: rule.before.index + 1}) : t('rule.positionEnd');
 }
 
@@ -157,6 +171,11 @@ export function partialFailure(failure: PendingFailure, written: number, held: n
     : failure;
 }
 
-// The toast for an apply that did not finish: neutral when the write's outcome is unknown.
+// The toast for an apply that did not finish, with the refused lines as the detail: neutral when the write's outcome is
+// unknown.
 export const failureToast = (failure: PendingFailure) =>
-  [failure.neutral ? 'neutral' : 'negative', failure.toastText ?? failure.text, {requestId: failure.requestId}] as const;
+  [
+    failure.neutral ? 'neutral' : 'negative',
+    failure.toastText ?? failure.text,
+    {detail: failure.lines.length ? failure.lines.join('\n') : undefined, requestId: failure.requestId}
+  ] as const;

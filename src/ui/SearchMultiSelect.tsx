@@ -38,7 +38,7 @@ export function SearchMultiSelect({
   const controlSize = useControlSize(size);
   return (
     <div className="rp-field">
-      <span id={heading} className="lbl">
+      <span id={heading} className="rp-label">
         {label}
       </span>
       <DialogTrigger isOpen={open} onOpenChange={setOpen}>
@@ -79,9 +79,9 @@ export function SearchMultiSelect({
                 onSelectionChange={keys => onChange(keys === 'all' ? items.filter(item => !item.isDisabled).map(item => item.id) : [...keys].map(String))}
               >
                 {items.map(item => (
-                  <ListBoxItem key={item.id} id={item.id} textValue={item.label} className="rp-item">
+                  <ListBoxItem key={item.id} id={item.id} textValue={item.description ? `${item.label} ${item.description}` : item.label} className="rp-item">
                     <Check />
-                    <ItemText i={item} />
+                    <ItemText i={{...item, desc: item.description}} />
                   </ListBoxItem>
                 ))}
               </ListBox>

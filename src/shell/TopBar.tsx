@@ -1,4 +1,4 @@
-import {memo, useRef, useState} from 'react';
+import {lazy, memo, Suspense, useRef, useState} from 'react';
 import {PhoneWidgets} from './widgets/host';
 import {About} from './About';
 import {BackendMenuPopover} from './Backend';
@@ -16,6 +16,8 @@ import Translate from '../ui/icons/Translate';
 import logo from '../logo.svg';
 import {useT, type Lang} from '../i18n';
 import {Button, ChoiceMenu, Divider, Link} from '../ui/ui';
+import {LoadBoundary} from '../ui/LoadBoundary';
+import {ProgressCircle} from '../ui/ProgressCircle';
 import {issuesUrl} from '../api/problemReport';
 import {ReloadConfirm} from '../features/shared/ReloadConfirm';
 import {RevisionConfirm} from '../features/shared/RevisionConfirm';
@@ -27,6 +29,8 @@ import {useRevisionMenu} from './useRevisionMenu';
 import {preloadSearch} from './search/load';
 import {href} from './route';
 import {LanguageMenu, PaletteMenu, SchemeToggle, usePaletteChoices} from './AppearanceControls';
+
+const SaveConfigDialog = lazy(() => import('../features/shared/SaveConfigDialog').then(module => ({default: module.SaveConfigDialog})));
 
 type Appearance = NonNullable<React.ContextType<typeof SettingsContext>>['ap'];
 
@@ -77,6 +81,8 @@ export const TopBar = memo(function TopBar({
   const [confirmReload, setConfirmReload] = useState(false);
   const askReload = () => setConfirmReload(true);
   const revisions = useRevisionMenu();
+  // Stands in for the menu button's icon while a configuration is being switched to.
+  const switching = revisions?.restore.busy ? <ProgressCircle size="S" aria-label={t('ui.pending')} /> : null;
   const appearance = {label: t('ui.appearanceSettings'), onAction: () => location.assign(href('settings', {tab: 'appearance'}))};
   return (
     <header className="rp-top">
@@ -143,7 +149,7 @@ export const TopBar = memo(function TopBar({
           )}
           {revisions && (
             <ChoiceMenu quiet chevron={false} onIntent={revisions.arm} {...revisions.menu}>
-              <History />
+              {switching ?? <History />}
             </ChoiceMenu>
           )}
           <Divider />
@@ -176,12 +182,19 @@ export const TopBar = memo(function TopBar({
               {label: backend.title, icon: <Data />, onAction: () => setBackendOpen(true)}
             ]}
           >
-            <MoreVertical />
+            {switching ?? <MoreVertical />}
           </ChoiceMenu>
           <BackendMenuPopover backend={backend} honk={honk} anchor={narrowMenu} isOpen={backendOpen} onOpenChange={setBackendOpen} />
         </span>
       </div>
       {revisions && <RevisionConfirm h={revisions.restore} />}
+      {revisions?.saving && (
+        <LoadBoundary>
+          <Suspense fallback={null}>
+            <SaveConfigDialog onClose={revisions.closeSave} />
+          </Suspense>
+        </LoadBoundary>
+      )}
       <ReloadConfirm
         isOpen={confirmReload && !!commands.reload}
         onCancel={() => setConfirmReload(false)}

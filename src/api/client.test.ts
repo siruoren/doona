@@ -21,8 +21,10 @@ afterEach(() => {
 describe('native transport', () => {
   it.each([
     {name: 'source replacement', call: (api: Api) => api.replaceConfigSource('main', 'routing {}', '"digest"')},
+    {name: 'section replacement', call: (api: Api) => api.replaceConfigSection('main', 'routing', 'routing {}', '"digest"')},
     {name: 'source creation', call: (api: Api) => api.createConfigSource('new.dae', 'routing {}')},
     {name: 'group patch', call: (api: Api) => api.patchGroup('proxy', [], '"40"')},
+    {name: 'group creation', call: (api: Api) => api.createGroup({name: 'g', policy: {kind: 'score', native: 'score'}, member_ids: ['edge']})},
     {name: 'node creation', call: (api: Api) => api.createNode({name: 'edge', link: 'ss://node'})},
     {name: 'node deletion', call: (api: Api) => api.deleteNode('edge')},
     {name: 'group deletion', call: (api: Api) => api.deleteGroup('proxy')},
@@ -673,6 +675,19 @@ describe('native transport', () => {
     await vi.advanceTimersByTimeAsync(1);
     await expect(result).resolves.toMatchObject({status: 'failed', error: {code: 'reload_failed'}});
   });
+  it('asks again when the body of a poll is lost', async () => {
+    vi.useFakeTimers();
+    const request = vi
+      .fn()
+      .mockResolvedValueOnce(json(acceptedBody, 202, {Location: acceptedBody.href, 'Retry-After': '2'}))
+      .mockResolvedValueOnce(new Response('', {status: 200}))
+      .mockResolvedValueOnce(json({operation_id: 'op-1', status: 'succeeded'}));
+    vi.stubGlobal('fetch', request);
+    const api = createApi('https://honk.test');
+    const result = api.pollOperation(await api.startReload());
+    await vi.runAllTimersAsync();
+    await expect(result).resolves.toMatchObject({status: 'succeeded'});
+  });
   const node = {id: 'node-1', name: 'edge', protocol: 'vless', subscription_tag: null, provider_id: 'inline', group_ids: [], health: []};
   const provider = {id: 'sub-1', name: 'sub', kind: 'subscription', url_redacted: null, node_count: 0, updated_at: null, expires_at: null};
   const writes = [
@@ -960,8 +975,8 @@ it.each([undefined, ['A', 'AAAA']])('sends exact-name DNS deletion with repeated
 it.each([
   ['import', (api: Api) => api.importConfig(honkConfig, true), 'POST', '/import', {replace: true}],
   ['revisions', (api: Api) => api.configRevisions(honkConfig), 'GET', '/revisions', null],
-  ['activate', (api: Api) => api.activateConfigRevision(honkConfig, 42), 'POST', '/revisions/42/activate', null]
-] as const)('sends the configuration %s contract', async (_name, call, method, path, body) => {
+  ['activate', (api: Api) => api.activateConfigRevision(honkConfig, 42, undefined, 41), 'POST', '/revisions/42/activate', null]
+] as const)('sends the configuration %s contract', async (name, call, method, path, body) => {
   const fetcher = vi.fn(async () => json(method === 'GET' ? {active: null, max_revisions: 50, revisions: []} : acceptedBody, method === 'GET' ? 200 : 202));
   vi.stubGlobal('fetch', fetcher);
   await call(createApi('https://honk.test/prefix', 'token'));
@@ -970,7 +985,7 @@ it.each([
   expect(request.method).toBe(method);
   expect(await request.text()).toBe(body === null ? '' : JSON.stringify(body));
   expect(request.headers.has('Idempotency-Key')).toBe(method === 'POST');
-  expect(request.headers.has('If-Match')).toBe(false);
+  expect(request.headers.get('If-Match')).toBe(name === 'activate' ? '"41"' : null);
   expect(request.headers.get('Authorization')).toBe('Bearer token');
 });
 it.each([

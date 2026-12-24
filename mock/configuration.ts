@@ -1,10 +1,10 @@
 import type {Api} from '../src/api/api';
-import type {Capabilities, ConfigSource, RuleList, Runtime} from '../src/api/model';
+import type {Capabilities, ConfigSection, ConfigSource, RuleList, Runtime} from '../src/api/model';
 import {ApiError} from '../src/api/error';
 import {logLevelLabels} from '../src/api/selectors';
 import * as standardFixtures from './fixtures/configuration';
 import {found} from './common';
-import {diagnose, includedFiles, includePaths, sectionLines, stored, validate} from './config';
+import {compatibilityOf, diagnose, includedFiles, includePaths, sectionLines, stored, validate} from './config';
 import {globMatch, newSourcePathProblem, resolveIncludePath} from '../src/dae/newSource';
 import type {MockLifecycle} from './lifecycle';
 import type {MockGeodataState} from './geodata';
@@ -30,6 +30,7 @@ type ConfigurationApi = Pick<
   | 'config'
   | 'validateConfig'
   | 'replaceConfigSource'
+  | 'replaceConfigSection'
   | 'createConfigSource'
   | 'runtimeSettings'
   | 'patchRuntimeSettings'
@@ -60,6 +61,23 @@ function ruleBytes(code: string): {upload_bytes: string; download_bytes: string}
   const download = Math.round(10 ** (5 + (hash % 460) / 100));
   return {upload_bytes: String(Math.round(download * (0.03 + (hash % 17) / 100))), download_bytes: String(download)};
 }
+// honk refuses the text of a source with a listener secret in it but still changes the groups it declares.
+export const groupsWritable = (source: Pick<ConfigSource, 'writable' | 'read_only_reason'>) =>
+  source.writable || !!source.read_only_reason?.startsWith('listener_secret');
+// The text with one section replaced, or appended when it has none, refused as honk refuses it.
+function withSection(text: string, section: ConfigSection, content: string): string {
+  const named = scanConfig(text).blocks.filter(block => block.name === section);
+  if (named.length > 1)
+    throw new ApiError(409, 'state_conflict', `The source declares ${section} more than once`, null, {reason: 'declared_more_than_once', section});
+  const [block] = scanConfig(content).blocks;
+  if (block?.name !== section || content.slice(block.from, block.to) !== content.trim())
+    throw new ApiError(422, 'unsupported_value', `The content is not one ${section} section`, null, {field: 'content'});
+  const [old] = named;
+  if (!old) return `${text.trimEnd()}\n\n${content.trim()}\n`;
+  if (text.slice(old.from, old.to).includes('<redacted>'))
+    throw new ApiError(403, 'permission_denied', 'The stored section holds a masked value', null, {reason: 'listener_secret_in_content'});
+  return text.slice(0, old.from) + content.trim() + text.slice(old.to);
+}
 export function createConfiguration(
   capabilities: Capabilities,
   runtime: Pick<Runtime, 'generation' | 'lifecycle'>,
@@ -68,8 +86,22 @@ export function createConfiguration(
   activateInventory: (text: string, revision: string) => void,
   geodata: MockGeodataState,
   faults = false,
-  fixtures: typeof standardFixtures = standardFixtures
+  fixtures: typeof standardFixtures = standardFixtures,
+  secret = false
 ) {
+  type Draft = (typeof fixtures.configSources)[number];
+  // The digest of a main file with a secret is that of the text honk holds, never of the masked text it serves.
+  const unmasked = (source: Draft): Draft =>
+    secret && source.kind === 'main' ? {...source, onDisk: source.content.replace("secret: '<redacted>'", "secret: 'demo-listener-secret'")} : source;
+  const withSecret = (source: Draft): Draft =>
+    secret && source.kind === 'main'
+      ? unmasked({
+          ...source,
+          writable: false,
+          read_only_reason: 'listener_secret_source',
+          content: source.content + "\nexperimental { native_api { secret: '<redacted>' } }\n"
+        })
+      : source;
   const configured = faults ? fixtures.faultSettings : fixtures.runtimeSettings;
   const settings = structuredClone(configured);
   const recording = createRecording(settings);
@@ -84,7 +116,7 @@ export function createConfiguration(
   let loading: Promise<(ConfigSource & {content: string})[]> | undefined;
   const loadSources = () =>
     (loading ??= Promise.all([
-      Promise.all((faults ? fixtures.faultSources : fixtures.configSources).map(stored)),
+      Promise.all((faults ? fixtures.faultSources : fixtures.configSources).map(withSecret).map(stored)),
       faults ? Promise.all(fixtures.faultDisk.map(stored)) : null
     ]).then(async ([list, files]) => {
       sources = list;
@@ -138,8 +170,13 @@ export function createConfiguration(
     publish({id: '', event: 'generation.changed', data: {...eventData(), generation_id: generation, previous_generation_id: String(configRevision - 1)}});
     return generation;
   }
-  // Node/provider writes target main; a group PATCH targets its last accepted declaration.
-  async function editSource(edit: (text: string) => string, groupName?: string) {
+  // Node/provider writes and a new group target main; a group PATCH targets its last accepted declaration. `group` marks a
+  // write a listener secret does not stop, and `follow` edits every other file, as a rename does.
+  async function editSource(
+    edit: (text: string) => string,
+    groupName?: string,
+    {group = groupName !== undefined, follow}: {group?: boolean; follow?: (text: string) => string} = {}
+  ) {
     await loadSources();
     const id =
       groupName === undefined
@@ -151,16 +188,20 @@ export function createConfiguration(
       disk.find(source => source.id === id),
       'Configuration source'
     );
-    if (!capabilities.resources.config.writable || !source.writable)
+    if (!capabilities.resources.config.writable || !(group ? groupsWritable(source) : source.writable))
       throw new ApiError(404, 'capability_not_supported', 'This source is read-only', null, {reason: source.read_only_reason});
-    const next = await stored({...source, content: edit(source.content), loaded_at: new Date().toISOString()});
-    const record = await revisions.prepare(
-      disk.map(item => (item.id === source.id ? next : item)),
-      'write'
-    );
+    const before = new Map(disk.map(item => [item.id, item]));
+    const written = new Map<string, (typeof disk)[number]>();
+    for (const item of disk) {
+      const content = item === source ? edit(item.content) : follow && ruleFile(item) ? follow(item.content) : item.content;
+      if (item === source || content !== item.content) written.set(item.id, await stored(unmasked({...item, content, loaded_at: new Date().toISOString()})));
+    }
+    const replaced = () => disk.map(item => written.get(item.id) ?? item);
+    const record = await revisions.prepare(replaced(), 'write');
     return () => {
-      if (disk.find(item => item.id === source.id) !== source) throw new ApiError(412, 'stale_revision', 'The source changed before activation');
-      disk = disk.map(item => (item.id === source.id ? next : item));
+      if ([...written.keys()].some(id => disk.find(item => item.id === id) !== before.get(id)))
+        throw new ApiError(412, 'stale_revision', 'The source changed before activation');
+      disk = replaced();
       const generation = advance();
       record();
       return generation;
@@ -232,6 +273,43 @@ export function createConfiguration(
     if (!fallback) throw new ApiError(503, 'snapshot_unavailable', 'The routing section has no fallback', null, null, 1);
     return {generation_id: String(configRevision), rules, fallback};
   };
+  // Replaces a source, or only its `section`, which a listener secret does not stop. Global write admission precedes HTTP
+  // checks; source permission and revision checks follow the body limits.
+  async function replaceSource(sourceId: string, body: string, ifMatch: string, signal?: AbortSignal, section?: ConfigSection) {
+    signal?.throwIfAborted();
+    if (!capabilities.resources.config.available) throw new ApiError(404, 'capability_not_supported', 'Configuration readback is unavailable');
+    if (!capabilities.resources.config.writable) throw new ApiError(403, 'permission_denied', 'Configuration writes are disabled');
+    if (!ifMatch) throw new ApiError(428, 'precondition_required', 'If-Match is required');
+    withinLimits(body, {content: body});
+    await loadSources();
+    const source = found(
+      disk.find(item => item.id === sourceId),
+      'Configuration source'
+    );
+    if (!(section ? groupsWritable(source) : source.writable))
+      throw new ApiError(403, 'permission_denied', 'This source is read-only', null, {reason: source.read_only_reason});
+    if (ifMatch.replace(/^"|"$/g, '') !== source.content_sha256)
+      throw new ApiError(412, 'stale_revision', 'The source changed on disk; fetch it again before retrying');
+    const content = section ? withSection(source.content, section, body) : body;
+    const candidate = sourceSet({id: sourceId, content});
+    const check = validate({sources: candidate, mode: 'full'}, String(configRevision), {active: sourceSet()});
+    if (!check.valid) throw new ApiError(422, 'unsupported_value', 'Validation found errors; nothing was written', null, {diagnostics: check.diagnostics});
+    const next = await stored(unmasked({...source, content, loaded_at: new Date().toISOString()}));
+    const record = await revisions.prepare(
+      disk.map(item => (item.id === sourceId ? next : item)),
+      'write'
+    );
+    // A concurrent write may have landed while this one was stored.
+    if (disk.find(item => item.id === sourceId) !== source)
+      throw new ApiError(412, 'stale_revision', 'The source changed on disk; fetch it again before retrying');
+    disk = disk.map(item => (item.id === sourceId ? next : item));
+    log('info', 'honk::config', 'Configuration source replaced; reloading.', {source_id: sourceId});
+    return enqueue('reload', () => {
+      const generation = advance();
+      record();
+      return {active_generation_id: generation, datapath_generation_id: generation};
+    });
+  }
   const api: ConfigurationApi = {
     ...revisions.api,
     rules: async signal => {
@@ -260,7 +338,10 @@ export function createConfiguration(
           ...list.filter(ruleFile).flatMap(source => diagnose(source.id, source.content, known, 'full').filter(item => item.level !== 'error')),
           ...(faults ? fixtures.configNotes : [])
         ],
-        'x-honk': {store: revisions.store()},
+        'x-honk': {
+          store: revisions.store(),
+          ...(capabilities.resources.config['x-honk']?.compatibility && {compatibility: compatibilityOf(list.filter(ruleFile))})
+        },
         secrets_redacted: true
       };
     },
@@ -270,42 +351,16 @@ export function createConfiguration(
       if (!capabilities.resources.config_validate.modes?.includes(request.mode))
         throw new ApiError(400, 'invalid_request', `Mode ${request.mode} is not advertised`);
       if (request.mode === 'full') await loadSources();
-      return validate(request, String(configRevision), {local: disk.filter(ruleFile), active: sourceSet()});
-    },
-    // Global write admission precedes HTTP checks; source permission and revision checks follow the body limits.
-    replaceConfigSource: async (sourceId, content, ifMatch, signal) => {
-      signal?.throwIfAborted();
-      if (!capabilities.resources.config.available) throw new ApiError(404, 'capability_not_supported', 'Configuration readback is unavailable');
-      if (!capabilities.resources.config.writable) throw new ApiError(403, 'permission_denied', 'Configuration writes are disabled');
-      if (!ifMatch) throw new ApiError(428, 'precondition_required', 'If-Match is required');
-      withinLimits(content, {content});
-      await loadSources();
-      const list = disk;
-      const source = found(
-        list.find(item => item.id === sourceId),
-        'Configuration source'
-      );
-      if (!source.writable) throw new ApiError(403, 'permission_denied', 'This source is read-only', null, {reason: source.read_only_reason});
-      if (ifMatch.replace(/^"|"$/g, '') !== source.content_sha256)
-        throw new ApiError(412, 'stale_revision', 'The source changed on disk; fetch it again before retrying');
-      const candidate = sourceSet({id: sourceId, content});
-      const check = validate({sources: candidate, mode: 'full'}, String(configRevision), {active: sourceSet()});
-      if (!check.valid) throw new ApiError(422, 'unsupported_value', 'Validation found errors; nothing was written', null, {diagnostics: check.diagnostics});
-      const next = await stored({...source, content, loaded_at: new Date().toISOString()});
-      const record = await revisions.prepare(
-        disk.map(item => (item.id === sourceId ? next : item)),
-        'write'
-      );
-      // A concurrent write may have landed while this one was stored.
-      if (disk.find(item => item.id === sourceId) !== source)
-        throw new ApiError(412, 'stale_revision', 'The source changed on disk; fetch it again before retrying');
-      disk = disk.map(item => (item.id === sourceId ? next : item));
-      log('info', 'honk::config', 'Configuration source replaced; reloading.', {source_id: sourceId});
-      return enqueue('reload', () => {
-        const generation = advance();
-        record();
-        return {active_generation_id: generation, datapath_generation_id: generation};
+      return validate(request, String(configRevision), {
+        local: disk.filter(ruleFile),
+        active: sourceSet(),
+        compatibility: capabilities.resources.config_validate['x-honk']?.compatibility
       });
+    },
+    replaceConfigSource: (sourceId, content, ifMatch, signal) => replaceSource(sourceId, content, ifMatch, signal),
+    replaceConfigSection: async (sourceId, section, content, ifMatch, signal) => {
+      if (!capabilities.resources.config['x-honk']?.section_edit) throw new ApiError(404, 'capability_not_supported', 'Section edits are unavailable');
+      return replaceSource(sourceId, content, ifMatch, signal, section);
     },
     // The creation contract in order: capability, write switch, path shape, no existing file, room under max_sources,
     // an include that loads it, then full validation of the resulting set, the write and a reload.

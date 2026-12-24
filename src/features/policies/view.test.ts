@@ -7,7 +7,8 @@ import type {ConfigSource, Group, Node, Provider} from '../../api/model';
 import {readSubscriptionEntries} from '../../dae/subscriptions';
 import {trafficFacts} from '../shared/outboundTraffic';
 import {probeSwitch, scoreFacts} from './runtimeFacts';
-import {scoreLimit, scoreRanking} from './scoreBasis';
+import {scoreBasis, scoreLimit} from './scoreBasis';
+import {scoreColumns} from './scoreColumns';
 import {
   actionErrorText,
   checkDraft,
@@ -539,23 +540,33 @@ it('keeps a final outbound from naming its group or any group that leads back to
   // proxy nests hk; relay nests proxy; jp is nested by proxy but does not contain hk.
   expect([...finalExcluded('hk', links)].sort()).toEqual(['hk', 'proxy', 'relay']);
   expect([...finalExcluded('solo', links)]).toEqual(['solo']);
-  const sections = finalSections(
-    'hk',
-    {groups: ['hk', 'relay', 'proxy', 'jp', 'solo'], nodes: [{name: 'a', tcp: 42}, {name: 'b', alive: false}, {name: 'c'}, {name: 'jp'}, {name: 'a'}], links},
-    ['relay', 'gone'],
-    t
-  );
+  const nodes = [
+    {id: '1', name: 'a', tcp: 42},
+    {id: '2', name: 'b', alive: false},
+    {id: '3', name: 'c'},
+    {id: '4', name: 'jp'},
+    {id: '5', name: 'a'}
+  ];
+  const subscriptions = new Map([
+    ['1', 'Alpha'],
+    ['5', 'Beta']
+  ]);
+  const sections = finalSections('hk', {groups: ['hk', 'relay', 'proxy', 'jp', 'solo'], nodes, links}, ['relay', 'gone'], t, subscriptions);
   expect(sections.map(section => [section.title, section.items.map(item => routeChoiceValue(item.id))])).toEqual([
     [undefined, [null, 'relay', 'gone']],
     ['Built-in', ['direct', 'block']],
     ['Groups', ['jp', 'solo']],
-    ['Nodes', ['a', 'b', 'c']]
+    ['Nodes', ['a', 'b', 'c', null, null]]
   ]);
-  expect(sections[3].items.map(item => [item.desc, item.tone])).toEqual([
-    ['42 ms', 'ok'],
-    [t('ui.unavailable'), 'err'],
-    ['—', undefined]
+  expect(sections[3].items.map(item => [item.label, item.desc, item.tone, item.isDisabled])).toEqual([
+    ['a', `42 ms${t('ui.separator')}Alpha`, 'ok', false],
+    ['b', t('ui.unavailable'), 'err', false],
+    ['c', '—', undefined, false],
+    ['jp', t('policy.nodeNameTaken'), undefined, true],
+    ['a', `Beta${t('ui.separator')}${t('policy.nodeNameRepeated')}`, undefined, true]
   ]);
+  expect(new Set(sections[3].items.map(item => item.id)).size).toBe(5);
+  expect(sections[3].items[4].keywords).toBe('Beta');
 });
 
 it('offers the direct members as default members, and only the fields the group can change', () => {
@@ -567,6 +578,29 @@ it('offers the direct members as default members, and only the fields the group 
   expect(list.items.map(item => item.label)).toEqual(members.map(member => member.name));
   expect(list.items.map(item => item.nodeName)).toEqual(members.map(member => member.nodeName));
   expect(list.items.find(item => item.label === 'jp-01')).toMatchObject({desc: t('ui.unavailable'), tone: 'err'});
+  const status = {text: '42 ms'};
+  const [, repeated] = memberSections(
+    [
+      {name: 'a', nodeName: true, source: 'Alpha', status},
+      {name: 'a', nodeName: true, source: 'Beta', status}
+    ],
+    [],
+    t
+  );
+  expect(repeated.items.map(item => [routeChoiceValue(item.id), item.desc, item.isDisabled])).toEqual([
+    ['a', `42 ms${t('ui.separator')}Alpha`, false],
+    [null, `Beta${t('ui.separator')}${t('policy.nodeNameRepeated')}`, true]
+  ]);
+  // honk takes a node member before a group member of the same name.
+  const [, shared] = memberSections(
+    [
+      {name: 'a', nodeName: false, status},
+      {name: 'a', nodeName: true, status}
+    ],
+    [],
+    t
+  );
+  expect(shared.items.map(item => [routeChoiceValue(item.id), item.nodeName, item.isDisabled])).toEqual([['a', true, false]]);
   expect(routeFields(undefined, null)).toEqual([]);
   expect(routeFields({...groups[0], capabilities: {...groups[0].capabilities, mutable_config: ['final_outbound']}}, null)).toEqual(['final_outbound']);
 });
@@ -640,7 +674,11 @@ it('marks node names by member kind even when badge presentation changes', () =>
 
 it('marks a final outbound from the node catalogue while keeping groups and built-ins plain', () => {
   const g = nodeFixtures(0).groups[0];
-  const outbounds = {groups: ['resilient'], nodes: ['jp-01', 'resilient', 'direct', 'block'].map(name => ({name})), links: new Map<string, string[]>()};
+  const outbounds = {
+    groups: ['resilient'],
+    nodes: ['jp-01', 'resilient', 'direct', 'block'].map(name => ({id: name, name})),
+    links: new Map<string, string[]>()
+  };
   for (const final of ['jp-01', 'resilient', 'direct', 'block']) {
     const fields = policyCardView({...g, config: {...g.config, final_outbound: final}}, [], 'both', t, outbounds).fields;
     expect(fields.find(field => !Array.isArray(field) && field.label === t('policy.cfg.finalOutbound'))).toMatchObject({
@@ -706,6 +744,7 @@ it('reads a Score group switch, trials and coverage', () => {
   );
   expect(idle).toMatchObject({trials: null, reason: '—', switchedAt: null});
   expect(scoreFacts({...score, trials_failed: '30'}, locale, t).trials?.tone).toBe('warn');
+  expect(scoreFacts({...score, last_switch_reason: 'new_reason' as 'initial'}, locale, t).reason).toBe('new_reason');
   // A missing count leaves the share unknown instead of reading as zero.
   const missing = {...score, trials_failed: null, canary_rollbacks: undefined} as unknown as typeof score;
   expect(scoreFacts(missing, locale, t)).toMatchObject({trials: null, rollbacks: '—'});
@@ -726,69 +765,51 @@ it('lists what a speed test switched from the selections it captured', () => {
   expect(probeSwitch([pair(['a', 'a'], ['a', 'a']), pair(['b', 'b'], ['c', 'c'])], name, t)).toEqual(['Switched from B to C']);
 });
 
-const row = (member_id: string, sorting: number | null, penalty: number | null = 0, transport: 'tcp' | 'udp' = 'tcp', purpose = 'data') => ({
-  member_id,
-  transport,
-  purpose,
-  ip_version: 'ipv4',
-  state: 'healthy',
-  measurement: 'http_round_trip',
-  warmth: 'warm',
-  latency_ms: 50,
-  moving_avg_ms: 45,
-  avg10_ms: null,
-  error: null,
-  observed_at: '2026-12-01T00:00:00Z',
-  sorting_latency_ms: sorting,
-  ranking: sorting === null ? null : {metric: 'moving_avg_ms', recovery_penalty_ms: penalty, group_offset_ms: 0, score: null, reason: 'minimum_with_hysteresis'}
-});
-const group = (kind: string, ids: string[], health: ReturnType<typeof row>[], selected: string, source = 'policy') =>
+const group = (kind: string, members: Record<string, unknown>, selected: string) =>
   ({
     policy: {kind},
-    members: ids.map(id => ({id, name: id, kind: 'node'})),
-    runtime: {selection: {tcp: {member_id: selected, source}, udp: null}, health}
+    members: Object.entries(members).map(([id, report]) => ({id, name: id, kind: 'node', ...(report as object)})),
+    runtime: {selection: {tcp: {member_id: selected, source: 'policy'}, udp: null}, health: []}
   }) as unknown as Group;
+const excluded = {coverage: {state: 'excluded', usable: false, question: 'recovery'}};
 
-it('ranks a Score group by sorting latency and reads its metric as reported', () => {
-  const ranking = scoreRanking(group('score', ['a', 'b', 'c'], [row('a', 80, 30), row('b', 60), row('c', 70, 0, 'udp')], 'b'))!;
-  expect(ranking.metric).toBe('moving_avg_ms');
-  expect(ranking.rows.map(r => [r.id, r.rank, r.base, r.sorting, r.selected])).toEqual([
-    ['b', 1, 45, 60, true],
-    ['a', 2, 45, 80, false],
-    ['c', null, null, null, false]
-  ]);
-  expect(ranking).toMatchObject({more: 0, current: {id: 'b', rank: 1}, pinned: false, reason: 'minimum_with_hysteresis'});
-});
-
-it('ranks only members with a sorting latency and keeps an unknown adjustment unknown', () => {
-  const ranking = scoreRanking(group('score', ['a', 'b'], [row('a', 70, null), row('b', null)], 'b', 'override'))!;
-  expect(ranking.rows.map(r => [r.id, r.rank, r.penalty, r.sorting])).toEqual([
-    ['a', 1, null, 70],
-    ['b', null, null, null]
-  ]);
-  expect(ranking).toMatchObject({current: {id: 'b', rank: null}, pinned: true, reason: null});
-});
-
-it('reads a ranking from shared observations over an unranked data one', () => {
-  const ranking = scoreRanking(group('score', ['a'], [row('a', null), row('a', 72.5, 10, 'tcp', 'shared')], 'a'))!;
-  expect(ranking.rows).toMatchObject([{id: 'a', rank: 1, sorting: 72.5, penalty: 10, base: 45}]);
-});
-
-it('keeps the member in place past the limit and counts the rest', () => {
-  const ids = Array.from({length: scoreLimit + 3}, (_, i) => 'n' + i);
-  const ranking = scoreRanking(
-    group(
-      'score',
-      ids,
-      ids.map((id, i) => row(id, 10 + i)),
-      ids.at(-1)!
-    )
+it('lists the member in place, then by probe delay, then those without one', () => {
+  const basis = scoreBasis(
+    group('score', {sub: excluded, dead: {fail_streak: 3}, slow: {probe_rtt_ms: 90}, fast: {probe_rtt_ms: 40}, now: {probe_rtt_ms: 60}}, 'now')
   )!;
-  expect(ranking.rows.map(r => r.id)).toEqual([...ids.slice(0, scoreLimit), ids.at(-1)]);
-  expect(ranking.more).toBe(2);
+  expect(basis.rows.map(r => r.id)).toEqual(['now', 'fast', 'slow', 'dead', 'sub']);
+  expect(basis.more).toBe(0);
 });
 
-it('has no ranking for other policies or without the engine reporting one', () => {
-  expect(scoreRanking(group('min', ['a'], [row('a', 10)], 'a'))).toBeNull();
-  expect(scoreRanking(group('score', ['a'], [row('a', null)], 'a'))).toBeNull();
+it('keeps the member in place within the limit and counts the rest', () => {
+  const ids = Array.from({length: scoreLimit + 3}, (_, i) => 'n' + i);
+  const basis = scoreBasis(group('score', Object.fromEntries(ids.map((id, i) => [id, {probe_rtt_ms: 10 + i}])), ids.at(-1)!))!;
+  expect(basis.rows.map(r => r.id)).toEqual([ids.at(-1), ...ids.slice(0, scoreLimit - 1)]);
+  expect(basis.more).toBe(3);
+});
+
+it('gives every measurement a column, and the evaluation one when it explains a listed member', () => {
+  const a = {probe_rtt_ms: 40, fail_streak: 0, avoided_targets: 0, sustained_tx_bps: null, sustained_rx_bps: '12000000'};
+  const evaluated = {coverage: {state: 'evaluated', usable: true, question: 'none'}};
+  const columns = (members: Record<string, unknown>) => {
+    const {rows} = scoreBasis(group('score', members, 'a'))!;
+    return scoreColumns(rows, 'en', t)
+      .slice(1)
+      .map(col => [col.id, ...rows.map(r => col.render(r))]);
+  };
+  const measured = [
+    ['probe', '40 ms', '—'],
+    ['failures', '0', '3'],
+    ['avoided', '0', '—'],
+    ['tx', '—', '—'],
+    ['rx', '1.5 MB/s', '—']
+  ];
+  expect(columns({a: {...a, ...evaluated}, b: {fail_streak: 3}})).toEqual(measured);
+  expect(columns({a: {...a, coverage: {state: 'pending'}}, b: {fail_streak: 3, ...excluded}})).toEqual([...measured, ['state', 'Being evaluated', 'Excluded']]);
+});
+
+it('has a basis from a state alone, and none for other policies or without a report', () => {
+  expect(scoreBasis(group('score', {sub: excluded}, 'sub'))!.rows).toHaveLength(1);
+  expect(scoreBasis(group('min', {a: {probe_rtt_ms: 10}}, 'a'))).toBeNull();
+  expect(scoreBasis(group('score', {a: {coverage: {state: 'unevaluated'}}}, 'a'))).toBeNull();
 });

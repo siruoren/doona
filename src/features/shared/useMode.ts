@@ -1,7 +1,6 @@
 import {useMemo} from 'react';
 import {getApi} from '../../api';
-import {useCapabilities, useGroups, useNodes, useRuntime, useVersion} from '../../store';
-import {useResource} from '../../store/resource';
+import {useCapabilities, useGroups, useNodes, useRuntime, useRuntimeMode, useVersion} from '../../store';
 import {useConfig, useSourceComplete} from '../../store/config';
 import {useMainSourceEdit} from '../../store/mainSource';
 import {editProblem, editToast} from './pending';
@@ -11,18 +10,18 @@ import {useAction} from '../../store/action';
 import {useModeDraft} from './useModeDraft';
 import {readMode, sameMode, type OutboundMode} from '../../dae/outboundMode';
 import {groupTargets, modeLabels, modeReasons, modeView, type ModeTarget} from './modeView';
-import {offered} from '../../api/capabilities';
-import type {HonkResources, HonkRuntimeMode} from '../../api/model';
+import {honkResources, offered} from '../../api/capabilities';
+import type {HonkRuntimeMode} from '../../api/model';
 import {LocalError} from '../../api/error';
 import {engineOf} from '../../api/engines';
+import {readTag, tagId} from './taggedId';
 
 type TargetRef = NonNullable<HonkRuntimeMode['target']>;
 // honk's Global target in the menu: a group or a node, by its kind and ID.
-const targetKey = (target: Pick<TargetRef, 'kind' | 'id'>) => `${target.kind}:${target.id}`;
+const targetKey = (target: Pick<TargetRef, 'kind' | 'id'>) => tagId(target.kind, target.id);
 function targetRef(key: string): Pick<TargetRef, 'kind' | 'id'> | null {
-  const colon = key.indexOf(':');
-  const kind = key.slice(0, colon);
-  return kind === 'group' || kind === 'node' ? {kind, id: key.slice(colon + 1)} : null;
+  const tag = readTag(key, ['group', 'node'] as const);
+  return tag && {kind: tag.kind, id: tag.value};
 }
 
 // The outbound mode and Global target. honk publishes them at runtime: the runtime's every read carries the mode, and
@@ -32,12 +31,12 @@ export function useMode() {
   const t = useT();
   const capabilities = useCapabilities().data;
   const resources = capabilities?.resources;
-  const owner = (capabilities?.extensions?.['x-honk'] as HonkResources | undefined)?.runtime_mode;
+  const owner = honkResources(capabilities)?.runtime_mode;
   const published = owner?.available === true;
   const groups = useGroups(offered(resources, 'groups', {whileLoading: false}));
   const nodes = useNodes(published && offered(resources, 'nodes', {whileLoading: false}));
   const runtime = useRuntime(published);
-  const runtimeMode = useResource({key: ['runtimeMode'], fetch: signal => getApi().runtimeMode(signal)}, {enabled: published});
+  const runtimeMode = useRuntimeMode(published);
   const config = useConfig(!published && offered(resources, 'config', {whileLoading: false}));
   const {main, checking, writable, busy, error, retry, apply: write} = useMainSourceEdit();
   const version = useVersion().data;

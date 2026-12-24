@@ -17,6 +17,7 @@ test('the rule list filters by source without accumulating polls, sorted in conf
   await page.route('**/api/v1/runtime/traffic/history?*', async route => route.fulfill({json: await api.trafficHistory()}));
   await page.route('**/api/v1/config', async route => route.fulfill({json: await api.config()}));
   await page.route('**/api/v1/groups', async route => route.fulfill({json: await api.groups()}));
+  await page.route('**/api/v1/providers?*', async route => route.fulfill({json: await api.providers()}));
   await page.route('**/api/v1/nodes?*', async route => route.fulfill({json: await api.nodes({limit: 1000})}));
   await page.route('**/api/v1/runtime', async route => route.fulfill({json: await api.runtime()}));
   await page.route('**/api/v1/runtime/settings', async route => route.fulfill({json: await api.runtimeSettings()}));
@@ -75,6 +76,7 @@ test('the rule list keeps exact loss counts and replaces an empty snapshot', asy
   await page.route('**/api/v1/runtime/traffic/history?*', async route => route.fulfill({json: await api.trafficHistory()}));
   await page.route('**/api/v1/config', async route => route.fulfill({json: await api.config()}));
   await page.route('**/api/v1/groups', async route => route.fulfill({json: await api.groups()}));
+  await page.route('**/api/v1/providers?*', async route => route.fulfill({json: await api.providers()}));
   await page.route('**/api/v1/nodes?*', async route => route.fulfill({json: await api.nodes({limit: 1000})}));
   await page.route('**/api/v1/runtime', async route => route.fulfill({json: await api.runtime()}));
   await page.route('**/api/v1/runtime/settings', async route => route.fulfill({json: await api.runtimeSettings()}));
@@ -104,7 +106,7 @@ test.describe('without flow capability', () => {
   test('the page leaves the navigation and a deep link says so', async ({page}) => {
     await page.goto('/#/rules');
     await expect(page.locator('.rp-nav[href="#/rules"]')).toHaveAttribute('data-unavailable', '');
-    await expect(page.locator('.rp-content')).toContainText('This backend does not provide this page');
+    await expect(page.locator('.rp-content')).toContainText('Rules: not in this version');
     await expect(page.getByRole('tab')).toHaveCount(0);
     await expect(page).toHaveURL(/#\/rules$/);
   });
@@ -324,4 +326,19 @@ test('hidden rule and trace tabs stop fetching flows and inventory', async ({pag
   expect(reads()).toBe(before);
   await page.getByRole('tab', {name: 'Routing rules', exact: true}).click();
   await expect.poll(reads).toBeGreaterThan(before);
+});
+
+test('with flow recording off the rule list says once why its hits are not counted', async ({page}) => {
+  const {api, handlers} = await mockBackend(page);
+  const settings = await api.runtimeSettings();
+  handlers['GET runtime/settings'] = async () => settings;
+  await page.goto('/#/rules?tab=list&view=advanced');
+  await expect(page.getByRole('grid', {name: 'Routing rules'}).getByRole('row').nth(1)).toBeVisible();
+  const why = page.getByText('Hits (flow records): turned off in Settings');
+  await expect(why).toHaveCount(0);
+  settings.recording!.flows = {allowed: true, mode: 'off', active: false};
+  await page.reload();
+  await expect(why).toHaveCount(1);
+  await expect(page.getByRole('link', {name: 'Recording settings', exact: true})).toHaveAttribute('href', '#/settings?card=runtime');
+  await expect(page.getByRole('grid', {name: 'Routing rules'}).getByRole('row').nth(1)).toBeVisible();
 });

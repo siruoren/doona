@@ -1,9 +1,10 @@
 import type {ConfigSource, Node} from '../../../src/api/model';
 import {sha256} from '../../../src/api/hash';
+import {validationBodyLimit} from '../../../src/dae/fitsBody';
 import {validationSources} from '../../../src/dae/sources';
 import {isNodeLink, readNodeEntries} from '../../../src/dae/nodes';
 import {isQuotable, quote, scanConfig} from '../../../src/dae/text';
-import {LiteError, readMain, readProviders, type Connection} from './api';
+import {LiteError, readConfig, readProviders, type Connection} from './api';
 
 export const canWrite = (connection: Connection, source?: ConfigSource) =>
   connection.capabilities.resources.config.writable === true &&
@@ -27,13 +28,12 @@ export async function readNodes(connection: Connection, signal?: AbortSignal) {
 }
 export async function readNodePage(connection: Connection, signal?: AbortSignal) {
   const {api, capabilities} = connection;
-  const [nodes, source, config, providers] = await Promise.all([
+  const [nodes, main, providers] = await Promise.all([
     readNodes(connection, signal),
-    capabilities.resources.config.available ? readMain(api, signal) : undefined,
-    capabilities.resources.config.available ? api.config(signal) : undefined,
+    capabilities.resources.config.available ? readConfig(api, signal) : undefined,
     capabilities.resources.providers.available ? readProviders(api, signal) : []
   ]);
-  return {nodes, source, config, providers};
+  return {nodes, source: main?.source, config: main?.config, providers};
 }
 export async function validateContent(connection: Connection, source: ConfigSource, content: string) {
   const config = await connection.api.config();
@@ -42,13 +42,14 @@ export async function validateContent(connection: Connection, source: ConfigSour
   if ((await sha256(source.content)) !== source.content_sha256) throw new LiteError('incomplete');
   const capability = connection.capabilities.resources.config_validate;
   if (!capability.available || !capability.modes?.includes('full')) throw new LiteError('validationUnavailable');
-  const sources = validationSources(config.sources, {id: source.id, content});
+  const limit = validationBodyLimit(connection.capabilities);
+  const sources = validationSources(config.sources, {id: source.id, content}, limit);
   if (!sources) throw new LiteError('incomplete');
   const request = {sources, mode: 'full' as const};
   const bytes = new TextEncoder();
   if (
     sources.reduce((n, item) => n + bytes.encode(item.content).length, 0) > (capability.max_bytes ?? Infinity) ||
-    bytes.encode(JSON.stringify(request)).length > connection.capabilities.limits.max_json_body_bytes
+    bytes.encode(JSON.stringify(request)).length > (limit ?? Infinity)
   )
     throw new LiteError('tooLarge');
   const result = await connection.api.validateConfig(request);
@@ -94,16 +95,17 @@ export function linkInfo(link: string) {
   }
 }
 export type ImportRow = {link: string; name: string; valid: boolean};
-export async function inspectLinks(connection: Connection, source: ConfigSource, input: string): Promise<ImportRow[]> {
+export async function inspectLinks(connection: Connection, source: ConfigSource, input: string, signal?: AbortSignal): Promise<ImportRow[]> {
   const capability = connection.capabilities.resources.config_validate;
   if (!capability.available || !capability.modes?.includes('syntax')) throw new LiteError('validationUnavailable');
-  const used = new Set([...readNodeEntries(source.content).map(item => item.name), ...(await readNodes(connection)).map(item => item.name)]);
+  const used = new Set([...readNodeEntries(source.content).map(item => item.name), ...(await readNodes(connection, signal)).map(item => item.name)]);
   const rows: ImportRow[] = [];
   for (const [index, link] of input
     .split(/\r?\n/)
     .map(line => line.trim())
     .filter(Boolean)
     .entries()) {
+    signal?.throwIfAborted();
     const base = linkInfo(link).name || `node-${index + 1}`;
     let name = base;
     let suffix = 2;
@@ -111,7 +113,8 @@ export async function inspectLinks(connection: Connection, source: ConfigSource,
     used.add(name);
     let valid = false;
     if (isNodeLink(link) && isQuotable(link) && isQuotable(name)) {
-      const result = await connection.api.validateConfig({mode: 'syntax', sources: [{id: 'node', content: `node {\n  ${quote(name)}: ${quote(link)}\n}\n`}]});
+      const content = `node {\n  ${quote(name)}: ${quote(link)}\n}\n`;
+      const result = await connection.api.validateConfig({mode: 'syntax', sources: [{id: 'node', content}]}, signal);
       valid = result.valid && !result.diagnostics.some(item => item.level === 'error' || (item.level === 'warning' && !item.code.startsWith('legacy-')));
     }
     rows.push({link, name, valid});

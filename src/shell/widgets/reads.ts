@@ -5,18 +5,17 @@ import {
   useConnections,
   useDnsLog,
   useGroups,
+  useNodeDetail,
   useNodes,
   useProviders,
   useRuntime,
   useRuntimeMemory,
-  useRuntimeOutbounds
+  useRuntimeOutbounds,
+  useUsage
 } from '../../store';
-import {useResource} from '../../store/resource';
-import {getApi} from '../../api';
 import {ResourceSamples} from '../../store/preview';
-import {offered} from '../../api/capabilities';
-import type {Capabilities, HonkResources} from '../../api/model';
-import {exitIpOffered} from '../../api/embedv2';
+import {honkResources, offered} from '../../api/capabilities';
+import type {Capabilities} from '../../api/model';
 import {useMemorySeries, useTrafficSeries} from '../../features/shared/useSeries';
 import {readState} from '../../ui/ModuleState';
 
@@ -76,25 +75,15 @@ export function useDnsRead() {
 // honk's usage by local hour or by day; a backend without it, as dae, has none to read.
 export function useUsageRead(granularity: 'hour' | 'day') {
   const capabilities = useCapabilities().data;
-  const on = (capabilities?.extensions?.['x-honk'] as HonkResources | undefined)?.runtime_usage?.available === true;
-  // Usage changes by the hour: read at the history's cadence, not on every event.
-  const read = useResource(
-    {
-      key: [granularity === 'hour' ? 'usageHours' : 'usageDays'],
-      every: poll.background,
-      followEvents: false,
-      fetch: signal => getApi().usage({granularity, tz_offset_minutes: -new Date().getTimezoneOffset()}, signal)
-    },
-    {enabled: on}
-  );
-  return shared(read, !!capabilities && !on);
+  const on = honkResources(capabilities)?.runtime_usage?.available === true;
+  return shared(useUsage(granularity, on), !!capabilities && !on);
 }
 // The node detail's recent samples, for one node only: the one a card follows.
 export function useNodeDetailRead(id: string) {
   const {on} = useOffer('nodes');
-  return useResource({key: ['node', {id}], every: poll.inventory, fetch: signal => getApi().node(id, signal)}, {enabled: on && !!id});
+  return useNodeDetail(id, on);
 }
 // Whether the backend answers an exit IP query (embed-v2).
 export function useExitIpOffered() {
-  return exitIpOffered(useCapabilities().data?.extensions?.['x-honk']);
+  return honkResources(useCapabilities().data)?.exit_ip?.available === true;
 }

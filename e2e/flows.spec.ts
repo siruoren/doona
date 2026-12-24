@@ -269,6 +269,18 @@ test('the tree can be seen by device, with the toggle in the address and pins ca
   await expect(topology.locator('[data-stage="rule"]').first()).toBeVisible();
 });
 
+test.describe(() => {
+  test.use({storage: {'doona-device-aliases': JSON.stringify({'00:00:5e:00:53:07': 'Study laptop'})}});
+  test('a device the reader named reads as that name on the map and in its pin', async ({page}) => {
+    await page.goto('/#/flows?tab=map&by=client');
+    const topology = page.getByRole('region', {name: 'Connection topology', exact: true});
+    await topology.locator('[data-stage="client"]').filter({hasText: 'Study laptop'}).click();
+    await expect(page).toHaveURL(/path=client%3A00%3A00%3A5e%3A00%3A53%3A07/);
+    await page.getByRole('button', {name: /^Show the \d+ flows on this path$/}).click();
+    await expect(page.getByRole('button', {name: 'Clear path filter: Path: Study laptop', exact: true})).toBeVisible();
+  });
+});
+
 test.describe('narrow screens', () => {
   test.use({viewport: {width: 390, height: 844}});
 
@@ -342,6 +354,10 @@ test('the column menu adds how long a flow lasted and how complete its trace is,
   await expect(step('Outbound')).toContainText('Server address198.51.100.11:443');
   await expect(step('Outbound')).toContainText('Name resolved atLocal DNS');
   await expect(step('Outbound')).toContainText('Route sourceRule evaluation');
+  await expect(step('Outbound')).toContainText('ReasonThe group’s current choice');
+  await expect(step('Outbound').getByText('Selected, Available')).toBeHidden();
+  await step('Outbound').getByRole('button', {name: 'Candidates (1)'}).click();
+  await expect(step('Outbound').getByText('Selected, Available')).toBeVisible();
   await expect(step('DNS')).toContainText('Upstream transportDoH');
   await expect(step('DNS')).toContainText('Carrier transportTCP');
 });

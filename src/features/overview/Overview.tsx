@@ -4,7 +4,6 @@ import {useT} from '../../i18n';
 import {
   ActionGroup,
   Badge,
-  Button,
   Card,
   ConfirmDialog,
   HelpRow,
@@ -12,7 +11,7 @@ import {
   Kv,
   Light,
   Link,
-  PopoverDialog,
+  Note,
   TextLink,
   TextTooltip,
   ErrorMessage,
@@ -23,38 +22,11 @@ import {
   VisuallyHidden
 } from '../../ui/ui';
 import Download from '../../ui/icons/Download';
-import InfoCircle from '../../ui/icons/InfoCircle';
-import type {LimitHelp} from '../shared/limits';
+import {LimitHelpButton} from '../shared/MissingData';
 import {ReloadConfirm} from '../shared/ReloadConfirm';
-import {DaeCode} from '../../ui/DaeCode';
 import type {PageProps} from '../../shell/routes';
 import {href} from '../../shell/route';
 
-// After S2's ContextualHelp, with its label beside the icon: a popover with the cause, the settings that lift it and a link.
-function LimitHelpButton({help}: {help: LimitHelp}) {
-  return (
-    <PopoverDialog
-      title={help.label}
-      placement="bottom end"
-      trigger={
-        <Button quiet>
-          <InfoCircle />
-          {help.label}
-        </Button>
-      }
-    >
-      {() => (
-        <>
-          <p className="rp-limit-help">{help.text}</p>
-          {help.snippet && <DaeCode as="pre" className="rp-limit-snippet" text={help.snippet} />}
-          {help.links.map(link => (
-            <TextLink key={link.href} link={link} />
-          ))}
-        </>
-      )}
-    </PopoverDialog>
-  );
-}
 // The attachments table's height, at most, which its Skeleton draws while the datapath loads; its rows set the height below it.
 const attachmentsHeight = 250;
 // The status card's count of these is a display preference; the card's link opens its switch.
@@ -141,11 +113,12 @@ export function Overview({query}: PageProps) {
         </Card>
       </div>
       <div className="rp-g21 rp-overview-lower">
-        <Card title={t('ov.datapath')} titleId={cardHeadings.datapath} help={{title: t('ov.datapath'), text: t('ov.datapathHelp')}}>
+        <Card title={t('ov.datapath')} titleId={cardHeadings.datapath} help={{title: t('ov.datapath'), text: vm.datapath.help}}>
           <ErrorMessage error={vm.errors.datapath} onRetry={vm.retry.datapath} />
           {vm.datapath.state === 'ready' ? (
             <>
               <Kv items={vm.datapath.fields} />
+              {vm.datapath.countNote && <Note>{vm.datapath.countNote}</Note>}
               {vm.datapath.showAttachments && (
                 <DataTable
                   label={t('ov.attachments')}
@@ -162,7 +135,11 @@ export function Overview({query}: PageProps) {
               )}
             </>
           ) : vm.datapath.state === 'loading' ? (
-            <Skeleton facts={10} below={attachmentsHeight} typical />
+            vm.datapath.userspace ? (
+              <Skeleton facts={5} below="caption" typical />
+            ) : (
+              <Skeleton facts={10} below={attachmentsHeight} typical />
+            )
           ) : vm.errors.datapath ? null : (
             <Empty>{t('ov.unavailable')}</Empty>
           )}

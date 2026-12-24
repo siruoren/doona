@@ -2,8 +2,18 @@ import {dnsEndPosition} from './ruleNotice';
 import type {ConfigSource, DnsLogRecord, DnsRoutingRule, RoutingRule} from '../../api/model';
 import {ruleCondition, type RuleConditionKind} from '../../dae/groups';
 import type {Key, Translator} from '../../i18n';
-import type {PendingRule} from '../../store';
-import {dnsListEnd, dnsRuleAnchor, dnsUpstreams, ruleAnchor, type DnsRuleListId} from '../../dae/ruleText';
+import type {PendingPlace, PendingRule} from '../../store';
+import {
+  dnsListEnd,
+  dnsPipelineAnchor,
+  dnsPipelineEnd,
+  dnsRuleAnchor,
+  dnsUpstreams,
+  ruleAnchor,
+  sourceFor,
+  type DnsPipelineRule,
+  type DnsRuleListId
+} from '../../dae/ruleText';
 import {unquote} from '../../dae/text';
 import {builtinOutboundNames, isBuiltinOutbound} from '../../dae/vocab';
 import type {SearchSection} from '../../ui/SearchSelect';
@@ -46,8 +56,9 @@ export const ruleKindLabels: Record<RuleConditionKind, Key> = {
   answerIp: 'rule.dns.kind.answerIp',
   answerGeoip: 'rule.dns.kind.answerGeoip'
 };
-// The list a quick rule goes into: the routing rules, or one of the two DNS lists.
-export type RuleList = PendingRule['list'];
+// The list a quick rule goes into: the routing rules, or one of the two DNS lists. Under honk's flat DNS routing a
+// request rule is written in the flat list.
+export type RuleList = Exclude<PendingRule['list'], 'dnsRouting'>;
 export const ruleListLabels: Record<RuleList, Key> = {routing: 'rule.listTitle', request: 'rule.list.request', response: 'rule.list.response'};
 
 // The addresses of the A and AAAA records among an answer, as a response rule's `ip` can match them; other records,
@@ -61,8 +72,10 @@ type RuleTarget = {kind: RuleConditionKind; condition: string};
 // left out. Routing: the exact domain, then its subdomains and keyword, the destination IP and the source IP. A DNS request: the
 // exact name, then its subdomains, and the client. A DNS response: each answered address, and the client.
 export function ruleTargets(seed: Pick<QuickRuleSeed, 'domain' | 'dip' | 'sip' | 'dns'>, list: RuleList = 'routing'): RuleTarget[] {
-  // A name as the resolver writes it ends in a dot, which a domain rule does not.
-  const domain = seed.domain?.replace(/\.$/, '');
+  // A name as the resolver writes it ends in a dot, which a domain rule does not. A comma or a space would split one
+  // name into several values, so such a name starts no rule.
+  const name = seed.domain?.replace(/\.$/, '');
+  const domain = name && /[,\s]/.test(name) ? null : name;
   const host = (ip: string | null) => ip && `${ip}/${ip.includes(':') ? 128 : 32}`;
   const seeds: Array<[RuleConditionKind, string | null | undefined]> =
     list === 'routing'
@@ -161,7 +174,14 @@ type ListedTarget = {kind: 'rule' | 'fallback'; index: number; expression: strin
 // Where the list already holds a rule with this condition and target, or a rule held for it does, as the dialog says
 // it; null when neither does. The accepted rule is named first, since it already applies. DNS upstream names compare
 // without regard to case, as honk resolves them.
-export function duplicateOf(list: RuleList, listed: ListedTarget[], held: PendingRule[], condition: string, target: string, t: Translator): string | null {
+export function duplicateOf(
+  list: PendingRule['list'],
+  listed: ListedTarget[],
+  held: PendingRule[],
+  condition: string,
+  target: string,
+  t: Translator
+): string | null {
   const key = conditionKey(condition);
   const fold = (value: string) => (list === 'routing' ? value : value.toLowerCase());
   const found = listed.find(rule => rule.kind === 'rule' && fold(rule.target) === fold(target) && conditionKey(rule.expression) === key);
@@ -177,6 +197,12 @@ export function ruleWritable(rule: RoutingRule | undefined, sources: ConfigSourc
   const source = rule && sources.find(source => source.id === rule.source?.source_id);
   return !!source?.writable && ruleAnchor(source, rule!) !== null;
 }
+
+// Why no rule can be written beside the fallback, naming the listener secret the backend reports in its file.
+export const ruleRefusal = (rules: RoutingRule[], sources: ConfigSource[]): Key =>
+  sourceFor(sources, rules.find(rule => rule.kind === 'fallback')?.source)?.read_only_reason === 'listener_secret_source'
+    ? 'config.secretNote'
+    : 'rule.service.refused';
 
 // The position a dialog pinned while it is still offered: the same id in the same generation, or the same id and
 // description after a reload. Otherwise the first position, reported as moved so the dialog says so before writing there.
@@ -196,12 +222,35 @@ export function dnsRulePositions(list: DnsRuleListId, rules: DnsRoutingRule[], s
   };
   const fallback = rules.find(rule => rule.kind === 'fallback');
   const open = fallback?.source ? null : dnsListEnd(sources, list);
+  return listPositions(rules, fallback?.source ? fallback : undefined, open && dnsEndPosition(open.anchor, list, t), anchored, t);
+}
+// The same places in honk's flat DNS list.
+export function dnsFlatPositions(rules: DnsPipelineRule[], sources: ConfigSource[], t: Translator) {
+  const fallback = rules.find(rule => rule.kind === 'fallback');
+  const end = !fallback && dnsFlatPlace('end', rules, sources) ? {label: t('rule.positionLast'), desc: undefined} : null;
+  return listPositions(rules, fallback, end, rule => dnsFlatPlace(rule.rule_id, rules, sources) !== null, t);
+}
+// Where a rule goes at one of those places, by its id, or null when doona cannot write there.
+export function dnsFlatPlace(id: string | undefined, rules: DnsPipelineRule[], sources: ConfigSource[]): (PendingPlace & {sourceId: string}) | null {
+  if (id === 'end') {
+    const end = dnsPipelineEnd(sources, rules);
+    return end && {list: 'dnsRouting', before: null, last: rules.at(-1)!, sourceId: end.source.id};
+  }
+  const rule = rules.find(rule => rule.rule_id === id);
+  const source = sourceFor(sources, rule?.source);
+  return rule && source?.writable && dnsPipelineAnchor(source, rule) ? {list: 'dnsRouting', before: rule, sourceId: source.id} : null;
+}
+function listPositions<R extends Pick<DnsPipelineRule, 'rule_id' | 'index' | 'expression'>>(
+  rules: R[],
+  fallback: R | undefined,
+  end: {label: string; desc: string | undefined} | null,
+  anchored: (rule: R) => boolean,
+  t: Translator
+) {
   const top = rules.find(anchored);
   const offered = [
-    ...(fallback?.source && anchored(fallback)
-      ? [{id: fallback.rule_id, label: t('rule.positionEnd'), desc: fallback.expression, first: fallback === rules[0]}]
-      : []),
-    ...(open ? [{id: 'end', ...dnsEndPosition(open.anchor, list, t), first: false}] : []),
+    ...(fallback && anchored(fallback) ? [{id: fallback.rule_id, label: t('rule.positionEnd'), desc: fallback.expression, first: fallback === rules[0]}] : []),
+    ...(end ? [{id: 'end', ...end, first: false}] : []),
     ...(top
       ? [
           {
